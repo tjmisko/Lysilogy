@@ -1359,16 +1359,18 @@ mod tests {
             .add_assertion(h.citing.id, provider.id, Some(record))
             .await
             .expect("provider edge");
+        // The run marker is long enough that two titles sharing it can pass
+        // the fuzzy title floor on their trigrams alone, so the unrelated
+        // entry gets its own random suffix instead.
+        let unrelated = format!("Unrelated second paper {}", uuid::Uuid::new_v4().simple());
         let bibliography = numbered(&[
             entry(1, &format!("Adams. {title}. 2020.")),
-            entry(
-                2,
-                &format!("Baker. {}. 2021.", h.title("Unrelated second paper")),
-            ),
+            entry(2, &format!("Baker. {unrelated}. 2021.")),
         ]);
         let summary = h.run(&bibliography).await;
         assert_eq!(summary.resolutions.title_match, 1, "{summary:?}");
-        assert_eq!(summary.local_edges, 2);
+        assert_eq!(summary.ambiguous_entries, 0, "{summary:?}");
+        assert_eq!(summary.local_edges, 2, "{summary:?}");
         assert_eq!(summary.edges_also_from_provider, 1);
         let outgoing = h.outgoing().await;
         assert!(outgoing.iter().any(|work| work.id == provider.id));
