@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  ACTIVE_IDLE_MS, BATCH_MAX, Debouncer, DwellTracker, HistoryQueue, PaperVisit, QUEUE_CAP, STORAGE_KEY, isInspection,
+  ACTIVE_IDLE_MS, BATCH_MAX, Debouncer, DwellTracker, HistoryQueue, PaperVisit, QUEUE_CAP, STORAGE_KEY, isInspection, newHistorySessionId,
 } from '../src/lib/history.ts';
 
 function memoryStorage(initial = {}) {
@@ -317,4 +317,29 @@ test('should save only the latest value after the delay when debouncing', () => 
   debouncer.cancel();
   assert.equal(timers.pending.size, 0);
   assert.deepEqual(saved, ['b', 'c']);
+});
+
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
+test('should use randomUUID when the context provides it', () => {
+  const id = newHistorySessionId({ randomUUID: () => 'from-random-uuid', getRandomValues: () => { throw new Error('unused'); } });
+  assert.equal(id, 'from-random-uuid');
+});
+
+test('should build a version 4 UUID from random bytes when randomUUID is missing', () => {
+  const id = newHistorySessionId({ getRandomValues: (bytes) => bytes.fill(0xff) });
+  assert.equal(id, 'ffffffff-ffff-4fff-bfff-ffffffffffff');
+  assert.match(id, UUID_V4);
+});
+
+test('should set the version and variant bits when the random bytes are all zero', () => {
+  const id = newHistorySessionId({ getRandomValues: (bytes) => bytes.fill(0) });
+  assert.equal(id, '00000000-0000-4000-8000-000000000000');
+});
+
+test('should return distinct UUIDs from real randomness when randomUUID is missing', () => {
+  const source = { getRandomValues: (bytes) => globalThis.crypto.getRandomValues(bytes) };
+  const ids = new Set(Array.from({ length: 64 }, () => newHistorySessionId(source)));
+  assert.equal(ids.size, 64);
+  for (const id of ids) assert.match(id, UUID_V4);
 });
