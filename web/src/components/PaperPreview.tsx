@@ -10,8 +10,9 @@ export function PaperPreview({ url, title }: { url: string; title: string }) {
   useEffect(() => {
     const node = host.current;
     if (node === null) return;
-    const observer = new IntersectionObserver(([entry]) => {
-      setNear(entry?.isIntersecting ?? false);
+    const observer = new IntersectionObserver((entries) => {
+      // One callback can batch several changes for this node; the last entry is current.
+      setNear(entries.at(-1)?.isIntersecting ?? false);
     }, { rootMargin: "160px" });
     observer.observe(node);
     return () => observer.disconnect();
