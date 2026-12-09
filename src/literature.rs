@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use crate::{
     AppState, Error, Result,
-    domain::PaperId,
+    domain::{PaperId, PaperMetadata},
     source_index::{self, ReadingIndex},
 };
 
@@ -103,16 +103,17 @@ impl AppState {
             format: DocumentFormat::Pdf,
         };
         let front_matter = self.front_matter_text(id).await?;
-        let first_author = overview
-            .metadata
+        let identity = self.analysed_identity(id).await;
+        let lookup = LookupMetadata::resolve(&overview.metadata, identity.as_ref());
+        let first_author = lookup
             .authors
             .first()
             .and_then(|author| first_author_family(author));
         let hints = PaperHints {
-            title: Some(overview.metadata.title.as_str()).filter(|title| !title.trim().is_empty()),
-            year: overview.metadata.year.map(i32::from),
+            title: lookup.title.as_deref(),
+            year: lookup.year,
             first_author: first_author.as_deref(),
-            authors: &overview.metadata.authors,
+            authors: &lookup.authors,
         };
         let context = LiteratureContext {
             works: &graph.works,
@@ -132,6 +133,17 @@ impl AppState {
             },
         )
         .await?)
+    }
+
+    /// The identity the last analysis read off the paper: the admitted
+    /// `artifacts.identity` of its `paper-artifacts.json` record. `None` when
+    /// the paper was never analysed or the record does not parse.
+    async fn analysed_identity(&self, id: &PaperId) -> Option<Value> {
+        let path = self.store.paper_dir(id).join("paper-artifacts.json");
+        let bytes = tokio::fs::read(&path).await.ok()?;
+        let mut record = serde_json::from_slice::<Value>(&bytes).ok()?;
+        let identity = record.pointer_mut("/artifacts/identity")?.take();
+        identity.is_object().then_some(identity)
     }
 
     /// Ask `extractor` for the paper's own title, authors and year from its
@@ -207,6 +219,57 @@ impl AppState {
             .await?;
         Ok(vec![text])
     }
+}
+
+/// The title, year and authors a Work lookup is hinted with.
+#[derive(Debug, PartialEq, Eq)]
+struct LookupMetadata {
+    title: Option<String>,
+    year: Option<i32>,
+    authors: Vec<String>,
+}
+
+impl LookupMetadata {
+    /// Each field from the analysed `identity` when it has a usable value,
+    /// otherwise from the filename-derived `metadata`.
+    fn resolve(metadata: &PaperMetadata, identity: Option<&Value>) -> Self {
+        let identity_title = identity
+            .and_then(|identity| identity.get("title"))
+            .and_then(Value::as_str);
+        let identity_year = identity
+            .and_then(|identity| identity.get("year"))
+            .and_then(Value::as_i64)
+            .and_then(|year| i32::try_from(year).ok())
+            .filter(|year| *year > 0);
+        let identity_authors: Vec<String> = identity
+            .and_then(|identity| identity.get("authors"))
+            .and_then(Value::as_array)
+            .map(|authors| {
+                authors
+                    .iter()
+                    .filter_map(|author| author.get("name").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            title: non_blank(identity_title).or_else(|| non_blank(Some(&metadata.title))),
+            year: identity_year.or_else(|| metadata.year.map(i32::from)),
+            authors: if identity_authors.is_empty() {
+                metadata.authors.clone()
+            } else {
+                identity_authors
+            },
+        }
+    }
+}
+
+fn non_blank(text: Option<&str>) -> Option<String> {
+    text.map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
 }
 
 fn has_first_page(pages: &[String; 2]) -> bool {
@@ -319,6 +382,132 @@ mod tests {
                 .exists(),
             "front matter sourcing must not write artifacts"
         );
+    }
+
+    fn filename_metadata() -> PaperMetadata {
+        PaperMetadata {
+            title: "vaswani2017-attention-is-all-you-need".to_owned(),
+            authors: vec!["Vaswani et al.".to_owned()],
+            year: Some(2016),
+            page_count: None,
+            subject: None,
+        }
+    }
+
+    #[test]
+    fn should_prefer_the_analysed_identity_when_it_has_every_field() {
+        let identity = serde_json::json!({
+            "title": "Attention Is All You Need",
+            "year": 2017,
+            "authors": [
+                {"name": "Ashish Vaswani", "affiliation": "Google Brain"},
+                {"name": "Noam Shazeer", "affiliation": null},
+            ],
+        });
+        let lookup = LookupMetadata::resolve(&filename_metadata(), Some(&identity));
+        assert_eq!(
+            lookup,
+            LookupMetadata {
+                title: Some("Attention Is All You Need".to_owned()),
+                year: Some(2017),
+                authors: vec!["Ashish Vaswani".to_owned(), "Noam Shazeer".to_owned()],
+            }
+        );
+        let first = lookup.authors.first().and_then(|a| first_author_family(a));
+        assert_eq!(first.as_deref(), Some("Vaswani"));
+    }
+
+    #[test]
+    fn should_use_the_filename_metadata_when_no_analysis_exists() {
+        let lookup = LookupMetadata::resolve(&filename_metadata(), None);
+        assert_eq!(
+            lookup,
+            LookupMetadata {
+                title: Some("vaswani2017-attention-is-all-you-need".to_owned()),
+                year: Some(2016),
+                authors: vec!["Vaswani et al.".to_owned()],
+            }
+        );
+    }
+
+    #[test]
+    fn should_fall_back_per_field_when_the_identity_lacks_year_and_authors() {
+        let identity = serde_json::json!({"title": "Attention Is All You Need", "year": null});
+        let lookup = LookupMetadata::resolve(&filename_metadata(), Some(&identity));
+        assert_eq!(lookup.title.as_deref(), Some("Attention Is All You Need"));
+        assert_eq!(lookup.year, Some(2016));
+        assert_eq!(lookup.authors, vec!["Vaswani et al.".to_owned()]);
+    }
+
+    #[test]
+    fn should_fall_back_when_identity_fields_are_blank_or_malformed() {
+        let identity = serde_json::json!({
+            "title": "   ",
+            "year": "2017",
+            "authors": [{"name": "  "}, {"affiliation": "Nowhere"}, "Bare String"],
+        });
+        let lookup = LookupMetadata::resolve(&filename_metadata(), Some(&identity));
+        assert_eq!(lookup, LookupMetadata::resolve(&filename_metadata(), None));
+    }
+
+    #[test]
+    fn should_trim_the_identity_title_when_it_has_surrounding_whitespace() {
+        let identity = serde_json::json!({"title": "  Attention Is All You Need\n", "authors": []});
+        let lookup = LookupMetadata::resolve(&filename_metadata(), Some(&identity));
+        assert_eq!(lookup.title.as_deref(), Some("Attention Is All You Need"));
+        assert_eq!(lookup.authors, vec!["Vaswani et al.".to_owned()]);
+    }
+
+    #[test]
+    fn should_have_no_title_when_both_identity_and_filename_titles_are_blank() {
+        let metadata = PaperMetadata {
+            title: " ".to_owned(),
+            authors: Vec::new(),
+            year: None,
+            page_count: None,
+            subject: None,
+        };
+        let identity = serde_json::json!({"title": "", "year": -5});
+        let lookup = LookupMetadata::resolve(&metadata, Some(&identity));
+        assert_eq!(
+            lookup,
+            LookupMetadata {
+                title: None,
+                year: None,
+                authors: Vec::new()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn should_read_the_admitted_identity_when_the_paper_was_analysed() {
+        let root = tempfile::tempdir().unwrap();
+        let library = root.path().join("library");
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::write(library.join("vaswani2017-attention.pdf"), b"x").unwrap();
+        let state = AppState::new(&library, root.path().join("data"))
+            .await
+            .unwrap();
+        let id = state.library().await.papers[0].id.clone();
+        assert_eq!(state.analysed_identity(&id).await, None);
+
+        let directory = state.store.paper_dir(&id);
+        std::fs::create_dir_all(&directory).unwrap();
+        let record = directory.join("paper-artifacts.json");
+        std::fs::write(&record, b"{not json").unwrap();
+        assert_eq!(state.analysed_identity(&id).await, None);
+
+        std::fs::write(
+            &record,
+            serde_json::to_vec(&serde_json::json!({
+                "pass1": {"identity": {"title": "Draft Title"}},
+                "artifacts": {"identity": {"title": "Attention Is All You Need", "year": 2017}},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let identity = state.analysed_identity(&id).await.unwrap();
+        assert_eq!(identity["title"], "Attention Is All You Need");
     }
 
     #[tokio::test]
