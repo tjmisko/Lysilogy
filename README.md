@@ -484,6 +484,10 @@ run before it. `eval/review/README.md` explains the rubric and the storage.
    app path uses the `analysis` section of `lysilogy.config.json` (model, optional judgment model,
    providers, default `["deepinfra"]`, and the per-paper budget). Citation labels follow the
    analysis with `label_model`, `label_budget_usd` and `label_limit` from the same section.
+   A model named `anthropic:<id>` (for example `anthropic:claude-sonnet-5-5`) is called on the
+   Anthropic Messages API instead of `OpenRouter`, with the key from `ANTHROPIC_API_KEY` or the
+   file `ANTHROPIC_KEY_PATH` names; `providers` is ignored for it. Every call runs at Claude's
+   default effort, and a schema too large for structured outputs is stated in the prompt instead.
 3. **Grade.** Open a paper and press `F2` (or `:review`). Each component's output, with its source
    classes and any pipeline warnings, sits next to its rubric dimensions; `j`/`k` move, `0`–`4`
    score, `i` flags an issue with the selected text as its quote. Grades save as you go.

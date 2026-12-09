@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::spend::{SpendLedger, SpendRecord, completion_cost};
 use crate::{Error, Result};
 
+pub mod anthropic;
 mod stream;
 
 use stream::StreamAccumulator;
@@ -117,6 +118,9 @@ pub enum CostSource {
     Reported,
     /// Estimated from the published deepseek prices; wrong for other models.
     Estimated,
+    /// Priced from the token counts the provider reported and the model's
+    /// published rates (the Anthropic API reports no cost).
+    Priced,
     /// A plan-backed harness; no metered cost.
     Plan,
     /// Replayed from a saved call; nothing was spent this run.
@@ -392,6 +396,9 @@ pub async fn complete_with_progress(
     request: &ChatRequest<'_>,
     progress: Option<&ProgressSink>,
 ) -> Result<Completion> {
+    if anthropic::model_id(request.model).is_some() {
+        return anthropic::complete_with_progress(client, ledger, request, progress).await;
+    }
     let api_key = api_key()?;
     ledger.ensure_available()?;
     let started = Instant::now();
