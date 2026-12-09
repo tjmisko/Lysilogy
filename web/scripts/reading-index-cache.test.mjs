@@ -138,6 +138,11 @@ test('invalid or unsupported source responses never enter the cache and can be r
   assert.equal((await cache.load(url())).schema_version,3);
 });
 
+test('should accept the backend source index schema when it is version 7',async()=>{
+  // src/source_index.rs SCHEMA_VERSION; 7cc9ef1 bumped it without changing the JSON shape.
+  const cache=createReadingIndexCache({fetcher:async()=>reply({...index(),schema_version:7})});
+  assert.equal((await cache.load(url())).schema_version,7);
+});
 
 test('shared network timeout frees a hung request and ignores late stale completion',async()=>{
   const gate=deferred();const calls=[];
