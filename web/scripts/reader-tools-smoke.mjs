@@ -84,7 +84,7 @@ try {
       return route.fulfill({ status: 202, json: job });
     }
     if (suffix === "/references" && method === "POST") {
-      const saved = { id: "reference-1", ...request.postDataJSON(), created_at: now, linked_paper_id: null, candidate: null, connection: null, question: null };
+      const saved = { id: "reference-1", ...request.postDataJSON(), created_at: now, linked_paper_id: null, candidate: null, resolution: null, connection: null, question: null };
       state.references.push(saved);
       return route.fulfill({ status: 201, json: saved });
     }
