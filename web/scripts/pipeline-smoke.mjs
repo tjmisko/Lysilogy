@@ -89,15 +89,14 @@ try {
   assert.equal(await page.locator('[data-context-kind="before"] a').count(),1);
   await page.getByRole('button',{name:'Refresh abstract',exact:true}).click();
   await page.waitForFunction(()=>!document.querySelector('.authored-abstract button')?.disabled);
-  await page.getByRole('button',{name:'Research before and after',exact:true}).click();
-  await page.getByRole('button',{name:'Research before and after',exact:true}).waitFor();
-  assert.deepEqual(refreshes,['/abstract/refresh','/context/refresh']);
-  await page.waitForFunction(()=>!document.querySelector('.context-refresh')?.disabled);
+  // Context refresh has no pipeline node yet, so the reader hides its button.
+  assert.equal(await page.getByRole('button',{name:'Research before and after',exact:true}).count(),0);
+  assert.deepEqual(refreshes,['/abstract/refresh']);
   await page.keyboard.press(':');
   await page.getByRole('textbox',{name:'Command',exact:true}).fill('refresh-structure');
   await page.keyboard.press('Enter');
   await page.waitForFunction(()=>document.querySelector('.notice-toast')?.textContent?.includes('Section map refreshed') || document.body.textContent.includes('Section map refreshed.'));
-  assert.deepEqual(refreshes,['/abstract/refresh','/context/refresh','/structure/refresh']);
+  assert.deepEqual(refreshes,['/abstract/refresh','/structure/refresh']);
   assert.match(await page.locator('[data-context-kind="before"]').innerText(),/Prior research/);
   await page.getByRole('button',{name:'Overview',exact:true}).click();
   const region=page.locator('.section-boxes button[data-section-id="regressional"]').first();
@@ -109,7 +108,21 @@ try {
   await page.waitForFunction(()=>document.activeElement?.dataset.sectionId==='opening');
   await page.waitForFunction(()=>document.querySelector('.source-page[data-page="2"] canvas')?.dataset.rendered === 'true');
   const columns=await page.locator('.page-grid-zoom output').innerText();
-  assert.equal(await page.locator('.app-shell.has-library').count(),1);
+  // The library sidebar became the F1 finder; the overview keeps the full stage and no rail.
+  const overviewShell=()=>page.evaluate(()=>{
+    const shell=document.querySelector('.app-shell');
+    return {focus:shell.classList.contains('has-section-focus'),reading:shell.classList.contains('is-reading'),
+      inert:document.querySelector('.main-stage').inert,rail:document.querySelector('.library-rail')!==null,
+      finder:document.querySelector('.paper-switcher')!==null,scroll:document.querySelector('.main-stage').scrollTop};
+  });
+  const overviewState=await overviewShell();
+  assert.deepEqual({...overviewState,scroll:0},{focus:false,reading:false,inert:false,rail:false,finder:false,scroll:0});
+  await page.keyboard.press('F1');
+  await page.getByRole('dialog',{name:'Switch article'}).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog',{name:'Switch article'}).waitFor({state:'detached'});
+  const assertOverviewRestored=async(message)=>assert.deepEqual(await overviewShell(),overviewState,message);
+  await assertOverviewRestored('closing the finder returns to the overview');
   await page.screenshot({path:'/tmp/lysilogy-pipeline-overview.png'});
   const escapeFrom = async (name, prepare) => {
     await region.click();
@@ -123,7 +136,7 @@ try {
     await page.keyboard.press('Escape');
     await page.waitForFunction(()=>document.querySelector('.section-focus')===null);
     await page.waitForFunction(()=>document.activeElement?.dataset.sectionId==='regressional');
-    assert.equal(await page.locator('.app-shell.has-library').count(),1,`${name}: library should be restored`);
+    await assertOverviewRestored(`${name}: overview should be restored`);
   };
   // Reader chrome starts hidden and reveals without spending permanent height.
   await region.click();
@@ -222,9 +235,11 @@ try {
   assert.equal(compactDigest.y+compactDigest.height,650);
   assert.ok(compactDigest.width>=400 && compactDigest.width<=450);
   assert.ok((await source.boundingBox()).width>=800);
+  const compactCanvasWidth=await page.locator('.section-focus canvas').first().evaluate(node=>node.getBoundingClientRect().width);
   await page.setViewportSize({width:1600,height:1000});
-  await page.waitForFunction(()=>document.querySelectorAll('.section-focus [data-text-ready="true"]').length===2
-    && document.querySelector('.section-focus canvas')?.getBoundingClientRect().width>1000);
+  // PDFs open fitted to height (cb49a77), so the page grows with the window height rather than to a fixed width.
+  await page.waitForFunction((compact)=>document.querySelectorAll('.section-focus [data-text-ready="true"]').length===2
+    && document.querySelector('.section-focus canvas')?.getBoundingClientRect().width>compact*1.3,compactCanvasWidth);
   // Let the resize animation finish before constructing a native selection.
   await page.waitForTimeout(250);
   await page.evaluate(()=>{
@@ -243,13 +258,18 @@ try {
   await page.waitForFunction(()=>document.querySelector('.section-focus')===null);
   assert.equal(await page.locator('.page-grid-zoom output').innerText(),columns);
   await page.waitForFunction(()=>document.activeElement?.dataset.sectionId==='regressional');
-  assert.equal(await page.locator('.app-shell.has-library').count(),1);
+  await assertOverviewRestored('← Map should restore the overview');
   await region.click();
   await page.getByRole('button',{name:'Abstract',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('.app-shell.has-library')!==null);
+  await page.waitForFunction(()=>!document.querySelector('.app-shell').classList.contains('has-section-focus'));
+  assert.equal(await page.locator('.main-stage').evaluate(node=>node.inert),false);
   await page.getByRole('button',{name:'Overview',exact:true}).click();
   await region.click();
+  // A scroll event from the still-loading section reader can reclaim the page picker; pick once the pages are drawn.
+  await page.waitForFunction(()=>document.querySelectorAll('.section-focus [data-text-ready="true"]').length===2);
   await page.getByLabel('Source page',{exact:true}).selectOption('3');
+  await page.waitForFunction(()=>document.querySelector('.section-source-scroll .pdf-viewport').scrollTop>0);
+  assert.equal(await page.getByLabel('Source page',{exact:true}).inputValue(),'3');
   await page.getByRole('button',{name:'Open full paper ↗',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('.text-view [data-pdf-page]')?.dataset.pdfPage==='3');
   await page.getByRole('button',{name:'One page',exact:true}).click();
@@ -433,7 +453,7 @@ try {
   await page.getByRole('button',{name:'Lysilogy home',exact:true}).click();
   await page.locator('.home-page').waitFor();
   assert.equal(await page.locator('.section-focus').count(),0);
-  assert.equal(await page.locator('.app-shell.has-library').count(),0);
+  assert.equal(await page.locator('.app-shell.is-home:not(.has-section-focus):not(.is-reading)').count(),1);
   // A slow detail request must not hold the home page hostage or replace it later.
   const gate={started:Promise.withResolvers(),finished:Promise.withResolvers()};
   paperGate=gate;
