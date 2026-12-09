@@ -199,7 +199,9 @@ impl Rubric {
                         ));
                     }
                     if items > MAX_ITEMS {
-                        return invalid(format!("{component_id} takes at most {MAX_ITEMS} verdicts"));
+                        return invalid(format!(
+                            "{component_id} takes at most {MAX_ITEMS} verdicts"
+                        ));
                     }
                     continue;
                 }

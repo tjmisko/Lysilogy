@@ -641,7 +641,12 @@ impl AppState {
         ))
         .await;
         self.jobs
-            .task_finished(id, "labels", labels.status.task_status(), labels.task_detail())
+            .task_finished(
+                id,
+                "labels",
+                labels.status.task_status(),
+                labels.task_detail(),
+            )
             .await?;
         // The context node was written before the labels existed; rewrite
         // it when labels changed, so "why this paper matters" carries them.
@@ -675,7 +680,12 @@ impl AppState {
 
     /// Rewrite the context node of a saved analysis in place, inside a job
     /// that already holds the paper (the analysis job after labelling).
-    async fn rewrite_context(&self, id: &PaperId, provider: AnalysisProvider, task: &str) -> Result<()> {
+    async fn rewrite_context(
+        &self,
+        id: &PaperId,
+        provider: AnalysisProvider,
+        task: &str,
+    ) -> Result<()> {
         let mut analysis = self.store.load_analysis(id).await?.ok_or_else(|| {
             Error::InvalidRequest("Analyze this paper before refreshing it".to_owned())
         })?;

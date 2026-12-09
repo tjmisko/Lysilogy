@@ -16,9 +16,9 @@ use crate::{
     Error, Result,
     domain::PaperId,
     review::{
-        MANIFEST_JSON, Manifest, RUBRIC_JSON, Review, ReviewInput, ReviewSnapshot, ReviewSubject,
-        Rubric, load_all_reviews, load_analysis_json, load_paper_reviews, load_review,
-        EdgeLabelsPin, manifest_match, pin_edge_labels, progress, save_review,
+        EdgeLabelsPin, MANIFEST_JSON, Manifest, RUBRIC_JSON, Review, ReviewInput, ReviewSnapshot,
+        ReviewSubject, Rubric, load_all_reviews, load_analysis_json, load_paper_reviews,
+        load_review, manifest_match, pin_edge_labels, progress, save_review,
         snapshot_from_analysis, summarize,
     },
 };
@@ -410,7 +410,9 @@ mod tests {
     async fn should_pin_the_citation_labels_a_review_graded_and_group_verdicts_by_label_version() {
         let library = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
-        tokio::fs::write(library.path().join("paper.pdf"), b"fixture").await.unwrap();
+        tokio::fs::write(library.path().join("paper.pdf"), b"fixture")
+            .await
+            .unwrap();
         let id = PaperId::from_relative_path(std::path::Path::new("paper.pdf"));
         let state = AppState::new(library.path(), data.path()).await.unwrap();
         let app = crate::build_router(state.clone(), None);
@@ -424,7 +426,10 @@ mod tests {
         .await
         .unwrap();
         let (_, without) = call(&app, "GET", &uri, None).await;
-        assert!(without["snapshot"]["fields"]["edge_labels"].is_null(), "no run, nothing pinned");
+        assert!(
+            without["snapshot"]["fields"]["edge_labels"].is_null(),
+            "no run, nothing pinned"
+        );
         let snapshot_id = without["snapshot"]["snapshot_id"].clone();
 
         let write_run = |reason: &str, at: &str| {
@@ -432,16 +437,39 @@ mod tests {
             let run = run_with_label(reason, at).to_string();
             async move { tokio::fs::write(path, run).await.unwrap() }
         };
-        write_run("Uses their bleaching index as the outcome.", "2026-11-18T00:00:00Z").await;
+        write_run(
+            "Uses their bleaching index as the outcome.",
+            "2026-11-18T00:00:00Z",
+        )
+        .await;
         let (_, opened) = call(&app, "GET", &uri, None).await;
-        assert_eq!(opened["snapshot"]["snapshot_id"], snapshot_id, "labels do not change the snapshot id");
+        assert_eq!(
+            opened["snapshot"]["snapshot_id"], snapshot_id,
+            "labels do not change the snapshot id"
+        );
         let pinned = &opened["snapshot"]["fields"]["edge_labels"];
-        assert_eq!(pinned["label_version"], "openrouter:example/model@v3+abc123def456");
+        assert_eq!(
+            pinned["label_version"],
+            "openrouter:example/model@v3+abc123def456"
+        );
         let sample = pinned["sample"].as_array().unwrap();
-        assert_eq!(sample.len(), 2, "only labelled, unrejected edges are sampled");
-        let versions: Vec<&str> = sample.iter().map(|edge| edge["label_version"].as_str().unwrap()).collect();
-        assert!(versions.contains(&"core:openrouter:core/model@core-v9"), "{versions:?}");
-        assert!(versions.contains(&"openrouter:example/model@v3+abc123def456"), "{versions:?}");
+        assert_eq!(
+            sample.len(),
+            2,
+            "only labelled, unrejected edges are sampled"
+        );
+        let versions: Vec<&str> = sample
+            .iter()
+            .map(|edge| edge["label_version"].as_str().unwrap())
+            .collect();
+        assert!(
+            versions.contains(&"core:openrouter:core/model@core-v9"),
+            "{versions:?}"
+        );
+        assert!(
+            versions.contains(&"openrouter:example/model@v3+abc123def456"),
+            "{versions:?}"
+        );
         assert_eq!(pinned["unresolved_keys"], 2);
         assert_eq!(pinned["left_for_later"], 1);
         let shown = json!({
@@ -459,10 +487,16 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT, "{refused}");
         assert_eq!(refused["error"], "stale_labels");
 
-        write_run("Uses their bleaching index as the outcome.", "2026-11-18T00:00:00Z").await;
+        write_run(
+            "Uses their bleaching index as the outcome.",
+            "2026-11-18T00:00:00Z",
+        )
+        .await;
         let (status, saved) = call(&app, "PUT", &uri, Some(grades.clone())).await;
         assert_eq!(status, StatusCode::OK, "{saved}");
-        let saved_sample = saved["snapshot"]["fields"]["edge_labels"]["sample"].as_array().unwrap();
+        let saved_sample = saved["snapshot"]["fields"]["edge_labels"]["sample"]
+            .as_array()
+            .unwrap();
         assert!(saved_sample.iter().any(|edge| edge["label"]["reason"] == "Uses their bleaching index as the outcome."));
 
         // A later labelling run does not move the grades onto other labels.
@@ -474,19 +508,38 @@ mod tests {
 
         let bad = json!({"snapshot_id": snapshot_id, "components": {"edge_labels": {"values": {"edge:r1": "maybe"}}}});
         let (status, _) = call(&app, "PUT", &uri, Some(bad)).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "a verdict outside the options is refused");
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "a verdict outside the options is refused"
+        );
 
         let (_, summary) = call(&app, "GET", "/api/reviews/summary", None).await;
         let groups = summary["label_versions"].as_array().unwrap();
-        let group = |version: &str| groups.iter().find(|group| group["label_version"] == version).cloned().unwrap_or(Value::Null);
+        let group = |version: &str| {
+            groups
+                .iter()
+                .find(|group| group["label_version"] == version)
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
         let core = group("core:openrouter:core/model@core-v9");
         assert_eq!(core["verdicts"]["ok"], 1, "{summary}");
-        assert!(core["score_mean"].is_null(), "the review-level score is not filed under the core version");
+        assert!(
+            core["score_mean"].is_null(),
+            "the review-level score is not filed under the core version"
+        );
         let labeler = group("openrouter:example/model@v3+abc123def456");
         assert_eq!(labeler["verdicts"]["weak_reason"], 1, "{summary}");
         assert_eq!(labeler["score_mean"], 2.0);
         let component = &summary["groups"][0]["components"]["edge_labels"];
-        assert_eq!((component["items"].as_u64(), component["verdicts"]["ok"].as_u64()), (Some(2), Some(1)));
+        assert_eq!(
+            (
+                component["items"].as_u64(),
+                component["verdicts"]["ok"].as_u64()
+            ),
+            (Some(2), Some(1))
+        );
         assert_eq!(summary["label_actions"], json!([]), "no graph, no actions");
     }
 }

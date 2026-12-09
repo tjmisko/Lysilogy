@@ -16,12 +16,11 @@ use crate::{
     Result,
     config::AnalysisConfig,
     domain::{
-        AgentSession, AnalysisComponent, AnalysisProvider, Claim, Clarification, ContextBasis, ContextKind,
-        ContextNote, ContextSource, EvidenceStrength, ExtractedPaper, GlossaryEntry, KeyQuote,
-        LearningRamp, OutlineEntry, OutlineRole, PageSpan, PaperAnalysis, PaperContext,
+        AgentSession, AnalysisComponent, AnalysisProvider, Claim, Clarification, ContextBasis,
+        ContextKind, ContextNote, ContextSource, EvidenceStrength, ExtractedPaper, GlossaryEntry,
+        KeyQuote, LearningRamp, OutlineEntry, OutlineRole, PageSpan, PaperAnalysis, PaperContext,
         PaperSection, PromptExperiment, PromptVariant, QualityWarning, QualityWarningKind,
-        QuoteSignificance,
-        SectionFamily, SectionKind, SectionSourceSpan,
+        QuoteSignificance, SectionFamily, SectionKind, SectionSourceSpan,
     },
     error::Error,
     layout::verify_quote,
@@ -2086,7 +2085,10 @@ esac
         assert!(analysis.quality_warnings.is_empty());
         assert_eq!(analysis.pipeline_version.as_deref(), Some("v"));
         assert_eq!(
-            analysis.component_versions.get(&AnalysisComponent::Context).map(String::as_str),
+            analysis
+                .component_versions
+                .get(&AnalysisComponent::Context)
+                .map(String::as_str),
             Some("v")
         );
     }
@@ -2104,7 +2106,11 @@ esac
         let mut analysis = analysis_with_sections(Vec::new());
         analysis.pipeline_version = Some("old".to_owned());
         analysis.quality_warnings = vec![
-            warning(QualityWarningKind::SectionsMirrorOutline, "sections", "stale"),
+            warning(
+                QualityWarningKind::SectionsMirrorOutline,
+                "sections",
+                "stale",
+            ),
             warning(QualityWarningKind::AbstractDisagreement, "abstract", "kept"),
         ];
         let mut fresh = analysis_with_sections(Vec::new());
@@ -2113,8 +2119,16 @@ esac
             analysis: fresh,
             session: None,
             warnings: vec![
-                warning(QualityWarningKind::SectionsGroupingRepaired, "sections", "fresh"),
-                warning(QualityWarningKind::VerificationSkipped, "self_check", "unchecked"),
+                warning(
+                    QualityWarningKind::SectionsGroupingRepaired,
+                    "sections",
+                    "fresh",
+                ),
+                warning(
+                    QualityWarningKind::VerificationSkipped,
+                    "self_check",
+                    "unchecked",
+                ),
                 warning(QualityWarningKind::TitleImplausible, "identity", "not ours"),
             ],
             degraded: true,
@@ -2133,11 +2147,18 @@ esac
                 (QualityWarningKind::VerificationSkipped, "outline"),
             ]
         );
-        assert!(analysis.quality_warnings[2].message.starts_with("Structure refresh:"));
+        assert!(
+            analysis.quality_warnings[2]
+                .message
+                .starts_with("Structure refresh:")
+        );
         assert!(analysis.degraded(), "a degraded refresh stays flagged");
         assert_eq!(analysis.pipeline_version.as_deref(), Some("new"));
         assert_eq!(
-            analysis.component_versions.get(&AnalysisComponent::Structure).map(String::as_str),
+            analysis
+                .component_versions
+                .get(&AnalysisComponent::Structure)
+                .map(String::as_str),
             Some("new")
         );
     }

@@ -316,7 +316,11 @@ fn normalize_key(key: &str) -> String {
 #[must_use]
 pub fn split_reference_key(key: &str) -> Vec<String> {
     let mut parts = Vec::new();
-    for part in key.split(';').map(str::trim).filter(|part| !part.is_empty()) {
+    for part in key
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
         let inner = part
             .trim_start_matches(['[', '('])
             .trim_end_matches([']', ')', '.'])
@@ -329,7 +333,11 @@ pub fn split_reference_key(key: &str) -> Vec<String> {
             parts.push(part.to_owned());
             continue;
         }
-        for piece in inner.split(',').map(str::trim).filter(|piece| !piece.is_empty()) {
+        for piece in inner
+            .split(',')
+            .map(str::trim)
+            .filter(|piece| !piece.is_empty())
+        {
             if let Some((first, last)) = piece.split_once(['-', '\u{2013}'])
                 && let (Ok(first), Ok(last)) =
                     (first.trim().parse::<usize>(), last.trim().parse::<usize>())
@@ -1081,7 +1089,10 @@ mod tests {
         let journal = EntryId::new();
         let entries = vec![
             (preprint, entry(Some("4"), "[4] Preprint.", None, None)),
-            (journal, entry(Some("5"), "[5] Journal version.", None, None)),
+            (
+                journal,
+                entry(Some("5"), "[5] Journal version.", None, None),
+            ),
         ];
         let work = WorkId::new();
         let (first, second) = (AssertionId::new(), AssertionId::new());
@@ -1109,7 +1120,10 @@ mod tests {
         );
         let journal_edge = resolve_edge("5", &entries, &edges, &[]).unwrap();
         assert_eq!(journal_edge.assertion, second);
-        assert!(journal_edge.mentions.is_empty(), "the right edge's mentions");
+        assert!(
+            journal_edge.mentions.is_empty(),
+            "the right edge's mentions"
+        );
     }
 
     #[test]
@@ -1123,8 +1137,16 @@ mod tests {
         );
         assert_eq!(split_reference_key("Smith, 2004"), ["Smith, 2004"]);
         assert_eq!(split_reference_key("[12]"), ["[12]"]);
-        assert_eq!(split_reference_key("  "), [""], "an empty key is still counted");
-        assert_eq!(split_reference_key("3; [3]"), ["3; [3]"], "the same work once");
+        assert_eq!(
+            split_reference_key("  "),
+            [""],
+            "an empty key is still counted"
+        );
+        assert_eq!(
+            split_reference_key("3; [3]"),
+            ["3; [3]"],
+            "the same work once"
+        );
 
         let entries = vec![
             entry(Some("6"), "[6] Six.", None, None),
@@ -1161,7 +1183,12 @@ mod tests {
             "Deep residual learning for image recognition.",
             "Deep Residual Learning for Image Recognition"
         ));
-        let mut longer = entry(None, "He et al. Deep residual learning.", None, Some("2016"));
+        let mut longer = entry(
+            None,
+            "He et al. Deep residual learning.",
+            None,
+            Some("2016"),
+        );
         longer.title = Some("Deep residual learning for image recognition".to_owned());
         let reference = |title: &str, year| CoreReference {
             key: "LeCun".to_owned(),
@@ -1170,14 +1197,21 @@ mod tests {
             ..CoreReference::default()
         };
         assert_eq!(
-            match_entry("LeCun", std::slice::from_ref(&longer), &[reference("Deep learning", Some(2015))]),
+            match_entry(
+                "LeCun",
+                std::slice::from_ref(&longer),
+                &[reference("Deep learning", Some(2015))]
+            ),
             Err(Unresolved::NoMatchingEntry)
         );
         assert_eq!(
             match_entry(
                 "LeCun",
                 std::slice::from_ref(&longer),
-                &[reference("Deep residual learning for image recognition", Some(2015))]
+                &[reference(
+                    "Deep residual learning for image recognition",
+                    Some(2015)
+                )]
             ),
             Err(Unresolved::NoMatchingEntry),
             "the year must agree when both sides have one"
@@ -1186,7 +1220,10 @@ mod tests {
             match_entry(
                 "LeCun",
                 std::slice::from_ref(&longer),
-                &[reference("Deep residual learning for image recognition", None)]
+                &[reference(
+                    "Deep residual learning for image recognition",
+                    None
+                )]
             ),
             Ok(0)
         );
@@ -1227,7 +1264,10 @@ mod tests {
             Some(None),
             "an edge without mentions uses the core citing sentences"
         );
-        assert_eq!(ground_in_citing_text(&bare, &[], "estimator follows [9]"), None);
+        assert_eq!(
+            ground_in_citing_text(&bare, &[], "estimator follows [9]"),
+            None
+        );
     }
 
     #[test]

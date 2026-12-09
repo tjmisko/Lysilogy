@@ -90,9 +90,7 @@ impl AppState {
         let mut pairs: Vec<(WorkId, WorkId)> =
             references.iter().map(|work| (center, work.id)).collect();
         pairs.extend(citing.iter().map(|work| (work.id, center)));
-        let labels = edge_labels(
-            &graph.relationships.current_claims_for_edges(&pairs).await?,
-        );
+        let labels = edge_labels(&graph.relationships.current_claims_for_edges(&pairs).await?);
         let with_labels = |mut works: Vec<DossierWork>, citing: bool| {
             for work in &mut works {
                 let Ok(id) = work.id.parse::<WorkId>() else {

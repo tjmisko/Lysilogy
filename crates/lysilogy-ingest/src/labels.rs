@@ -892,7 +892,9 @@ pub async fn label_edges(
         let (request, mention_ids, citing_spans) =
             build_request(ctx, brief, citing_title.as_deref(), cited, &mentions, extra).await?;
         let cache_source_key = format!("{model_key}|{}", label_cache_key(&request));
-        let own = markers_by_edge.get(&assertion).map_or(&[][..], Vec::as_slice);
+        let own = markers_by_edge
+            .get(&assertion)
+            .map_or(&[][..], Vec::as_slice);
         let mut other_markers: Vec<String> = markers_by_edge
             .iter()
             .filter(|(other, _)| **other != assertion)
@@ -1111,7 +1113,11 @@ async fn build_request(
     cited: WorkId,
     mentions: &[StoredMention],
     extra: &[String],
-) -> Result<(LabelRequest, Vec<Option<MentionId>>, Vec<Option<(usize, usize)>>)> {
+) -> Result<(
+    LabelRequest,
+    Vec<Option<MentionId>>,
+    Vec<Option<(usize, usize)>>,
+)> {
     let work = ctx.works.get(cited).await?;
     let entry = match mentions.iter().find_map(|mention| mention.entry) {
         Some(entry_id) => ctx.evidence.entry(entry_id).await?,
@@ -1189,11 +1195,7 @@ fn collapse(text: &str) -> String {
 /// Distinct passages in text order, at most [`MAX_PASSAGES`]: each stored
 /// mention's passage (widened by [`LabelBrief::surround`] when it can be),
 /// then the core reading's citing sentences that no passage already holds.
-fn edge_passages(
-    brief: &LabelBrief,
-    mentions: &[StoredMention],
-    extra: &[String],
-) -> EdgePassages {
+fn edge_passages(brief: &LabelBrief, mentions: &[StoredMention], extra: &[String]) -> EdgePassages {
     let mut out = EdgePassages::default();
     for mention in mentions {
         if out.passages.len() == MAX_PASSAGES {
@@ -1231,7 +1233,12 @@ fn edge_passages(
             break;
         }
         let sentence = collapse(sentence);
-        if sentence.is_empty() || out.passages.iter().any(|passage| passage.contains(&sentence)) {
+        if sentence.is_empty()
+            || out
+                .passages
+                .iter()
+                .any(|passage| passage.contains(&sentence))
+        {
             continue;
         }
         out.passages.push(sentence);
@@ -1571,7 +1578,11 @@ mod tests {
         let out = edge_passages(&LabelBrief::default(), &mentions, &[]);
         assert_eq!(out.passages, vec!["a", "b", "c", "d", "e", "f"]);
         assert_eq!(
-            (out.contexts.len(), out.mentions.len(), out.citing_spans.len()),
+            (
+                out.contexts.len(),
+                out.mentions.len(),
+                out.citing_spans.len()
+            ),
             (6, 6, 6)
         );
     }

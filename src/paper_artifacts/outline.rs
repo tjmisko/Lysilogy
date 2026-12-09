@@ -818,7 +818,8 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(index, word)| {
-                    let left = 60.0f32.mul_add(f32::from(u8::try_from(index).expect("index")), 72.0);
+                    let left =
+                        60.0f32.mul_add(f32::from(u8::try_from(index).expect("index")), 72.0);
                     LayoutToken {
                         index: line * 100 + u32::try_from(index).expect("index"),
                         text: (*word).to_owned(),
@@ -836,7 +837,9 @@ mod tests {
         let mut tokens = line(0, &["How", "Markets", "Clear"], 100.0, 14.0);
         tokens.extend(line(
             1,
-            &["Prices", "move", "until", "supply", "meets", "demand", "in", "the", "end."],
+            &[
+                "Prices", "move", "until", "supply", "meets", "demand", "in", "the", "end.",
+            ],
             130.0,
             10.0,
         ));

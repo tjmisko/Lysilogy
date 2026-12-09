@@ -195,9 +195,15 @@ mod tests {
         ] {
             let order = property_order(text, "/properties/sections/items/properties");
             let question = position(&order, "question");
-            assert!(position(&order, "outline_last") < question, "{name}: {order:?}");
+            assert!(
+                position(&order, "outline_last") < question,
+                "{name}: {order:?}"
+            );
             assert!(question < position(&order, "summary"), "{name}: {order:?}");
-            assert!(position(&order, "summary") < position(&order, "title"), "{name}: {order:?}");
+            assert!(
+                position(&order, "summary") < position(&order, "title"),
+                "{name}: {order:?}"
+            );
             let schema: Value = serde_json::from_str(text).expect("schema");
             let description = schema["properties"]["sections"]["description"]
                 .as_str()
@@ -237,7 +243,10 @@ mod tests {
         for entry in std::fs::read_dir(root.join("prompts")).expect("prompts") {
             let path = entry.expect("entry").path();
             if path.extension().is_some_and(|extension| extension == "md") {
-                let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default();
                 assert!(
                     source.contains(&format!("prompts/{name}\")")),
                     "prompts/{name} is not included anywhere; edits to it would change nothing"

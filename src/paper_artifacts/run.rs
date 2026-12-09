@@ -960,13 +960,15 @@ pub async fn extract_with(options: &ExtractOptions, backend: Backend<'_>) -> Res
 /// read as clean. Verification stages report through [`Verification`], and a
 /// failed plausibility retry leaves the first answer standing, so neither is
 /// counted here.
-fn call_warnings(plan: &RunConfig, failures: &[Failure], skipped: &[String]) -> Vec<QualityWarning> {
+fn call_warnings(
+    plan: &RunConfig,
+    failures: &[Failure],
+    skipped: &[String],
+) -> Vec<QualityWarning> {
     let mut warnings = Vec::new();
     for call in &plan.calls {
         let objects = !object_kinds(call).is_empty();
-        let owns = |stage: &str| {
-            stage == call.name || (objects && stage == "extract.objects")
-        };
+        let owns = |stage: &str| stage == call.name || (objects && stage == "extract.objects");
         let failure = failures.iter().find(|failure| owns(&failure.stage));
         let (kind, why) = if let Some(failure) = failure {
             (
@@ -2628,7 +2630,10 @@ mod tests {
         assert!(hint.contains("\"Attention Is All You Need\""));
         assert!(hint.starts_with("Read the title from the title heading on page 1"));
         assert!(hint.contains("It is often wrong"));
-        assert!(!hint.contains("usually right"), "the hint must not prime the guess");
+        assert!(
+            !hint.contains("usually right"),
+            "the hint must not prime the guess"
+        );
         assert!(!hint.to_lowercase().contains("authoritative"));
     }
 
@@ -2690,7 +2695,9 @@ printf '%s' '{{"corrections":[]}}' > "$output"
         let prompt = std::fs::read_to_string(directory.path().join("prompt.txt")).expect("prompt");
         let preamble = prompt.find(FIELDS_PROMPT.trim()).expect("preamble");
         let paper = prompt.find("<<page 1>>").expect("paper");
-        let task = prompt.find("You are checking a draft record").expect("task");
+        let task = prompt
+            .find("You are checking a draft record")
+            .expect("task");
         let draft = prompt.find("Draft:").expect("draft");
         assert!(
             preamble < paper && paper < task && task < draft,

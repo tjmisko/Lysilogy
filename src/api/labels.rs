@@ -961,19 +961,40 @@ mod tests {
         let library = root.path().join("library");
         std::fs::create_dir_all(&library).unwrap();
         std::fs::write(library.join("paper.pdf"), b"pdf").unwrap();
-        let state = AppState::new(&library, root.path().join("data")).await.unwrap();
+        let state = AppState::new(&library, root.path().join("data"))
+            .await
+            .unwrap();
         let id = PaperId::from_relative_path(Path::new("paper.pdf"));
         let uri = format!("/api/papers/{id}/edge-labels/run");
         let (status, json) = send(&state, "POST", &uri, None).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         assert_eq!(json["run"]["status"], "skipped");
-        assert_eq!(json["context"]["status"], "not_needed", "no label was written");
-        let saved = state.load_edge_label_run(&id).await.unwrap().expect("the run is saved");
+        assert_eq!(
+            json["context"]["status"], "not_needed",
+            "no label was written"
+        );
+        let saved = state
+            .load_edge_label_run(&id)
+            .await
+            .unwrap()
+            .expect("the run is saved");
         assert_eq!(saved.status, crate::edge_labels::EdgeLabelStatus::Skipped);
 
-        let (status, _) = send(&state, "POST", &uri, Some(json!({"relabel_older_prompt": true}))).await;
+        let (status, _) = send(
+            &state,
+            "POST",
+            &uri,
+            Some(json!({"relabel_older_prompt": true})),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
-        let (status, _) = send(&state, "POST", "/api/papers/1234567890abcdef/edge-labels/run", None).await;
+        let (status, _) = send(
+            &state,
+            "POST",
+            "/api/papers/1234567890abcdef/edge-labels/run",
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
@@ -1013,13 +1034,19 @@ mod tests {
             }
         });
         tokio::fs::write(
-            fixture.state.store.paper_dir(&fixture.paper_id).join("paper-artifacts.json"),
+            fixture
+                .state
+                .store
+                .paper_dir(&fixture.paper_id)
+                .join("paper-artifacts.json"),
             record.to_string(),
         )
         .await
         .unwrap();
         let labeler = ScriptedLabeler::new("fake:model", |_| {
-            Err(lysilogy_ingest::labels::LabelerError::Failed("not called".to_owned()))
+            Err(lysilogy_ingest::labels::LabelerError::Failed(
+                "not called".to_owned(),
+            ))
         });
         let run = fixture
             .state
@@ -1030,7 +1057,11 @@ mod tests {
                 crate::edge_labels::EdgeLabelRequest::default(),
             )
             .await;
-        assert_eq!(run.status, crate::edge_labels::EdgeLabelStatus::Completed, "{run:?}");
+        assert_eq!(
+            run.status,
+            crate::edge_labels::EdgeLabelStatus::Completed,
+            "{run:?}"
+        );
         assert_eq!(labeler.calls(), 0, "the edge already has a label");
         let core = run.core.as_ref().expect("seed summary");
         assert_eq!(core.kept_existing, 1);
@@ -1040,7 +1071,13 @@ mod tests {
         assert_eq!(core.unresolved_keys[0].key, "9");
         assert_eq!(run.pipeline_version.as_deref(), Some("core-test"));
         assert_eq!((run.counts.edges, run.counts.labelled), (1, 1));
-        assert_eq!(run.edges[0].label.as_ref().map(|label| label.relation.as_str()), Some("background"));
+        assert_eq!(
+            run.edges[0]
+                .label
+                .as_ref()
+                .map(|label| label.relation.as_str()),
+            Some("background")
+        );
         let detail = run.task_detail();
         assert!(detail.contains("1 of 1 edges labelled (0 from the core reading, 1 by the edge labeler; 1 say what role the work plays)"), "{detail}");
         assert!(detail.contains("1 reference keys unresolved"), "{detail}");

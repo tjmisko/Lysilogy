@@ -278,7 +278,9 @@ mod tests {
             include_str!("../prompts/edge-label.md"),
             lysilogy_ingest::labels::LABEL_BRIEF
         );
-        assert!(label_prompt(&request()).starts_with(lysilogy_ingest::labels::LABEL_BRIEF.trim_end()));
+        assert!(
+            label_prompt(&request()).starts_with(lysilogy_ingest::labels::LABEL_BRIEF.trim_end())
+        );
     }
 
     #[test]

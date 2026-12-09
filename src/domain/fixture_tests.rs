@@ -54,7 +54,10 @@ fn should_load_every_new_field_from_the_current_reader_fixture() {
     assert!(analysis.sections[4].question.is_none());
 
     let context = analysis.context.as_ref().expect("context");
-    let bases: BTreeSet<_> = context.claims().map(|claim| format!("{:?}", claim.basis)).collect();
+    let bases: BTreeSet<_> = context
+        .claims()
+        .map(|claim| format!("{:?}", claim.basis))
+        .collect();
     assert_eq!(bases.len(), 3, "the fixture exercises every source class");
     assert_eq!(context.lead[1].basis, ContextBasis::Paper);
     assert_eq!(context.lead[1].evidence[0].page, 4);
@@ -69,12 +72,17 @@ fn should_load_every_new_field_from_the_current_reader_fixture() {
 
     assert!(analysis.pipeline_version.is_some());
     assert_eq!(analysis.quality_warnings.len(), 2);
-    assert!(analysis
-        .quality_warnings
-        .iter()
-        .all(|warning| warning.kind != QualityWarningKind::Other));
+    assert!(
+        analysis
+            .quality_warnings
+            .iter()
+            .all(|warning| warning.kind != QualityWarningKind::Other)
+    );
     assert_eq!(
-        analysis.abstract_agreement.as_ref().and_then(|agreement| agreement.token_f1),
+        analysis
+            .abstract_agreement
+            .as_ref()
+            .and_then(|agreement| agreement.token_f1),
         Some(0.97)
     );
 }

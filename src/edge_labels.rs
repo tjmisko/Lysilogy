@@ -33,8 +33,8 @@ use chrono::{DateTime, Utc};
 use lysilogy_core::{AssertionId, ReviewState, WorkId};
 use lysilogy_db::relationship::{LabelPath, StoredClaimWithMention};
 use lysilogy_ingest::labels::{
-    LABEL_PROMPT_VERSION, LabelBrief, LabelContext, LabelOptions, LabelSummary, RelationshipLabeler,
-    label_brief_digest,
+    LABEL_PROMPT_VERSION, LabelBrief, LabelContext, LabelOptions, LabelSummary,
+    RelationshipLabeler, label_brief_digest,
     seed::{CoreReading, CoreSeedSummary, seed_core_labels},
 };
 use serde::{Deserialize, Serialize};
@@ -560,13 +560,8 @@ impl AppState {
         );
         let run = match chosen {
             Ok(labeler) => {
-                Box::pin(self.label_paper_edges_with(
-                    id,
-                    provider,
-                    labeler.as_deref(),
-                    request,
-                ))
-                .await
+                Box::pin(self.label_paper_edges_with(id, provider, labeler.as_deref(), request))
+                    .await
             }
             Err(error) => Self::failed_run(id, provider, &error),
         };
@@ -1227,7 +1222,10 @@ mod tests {
         );
         assert!(detail.contains("2 reference keys unresolved"), "{detail}");
         assert!(detail.contains("1 over the label budget"), "{detail}");
-        assert!(detail.contains(RESUME_HINT), "names how to resume: {detail}");
+        assert!(
+            detail.contains(RESUME_HINT),
+            "names how to resume: {detail}"
+        );
     }
 
     #[test]
@@ -1261,7 +1259,12 @@ mod tests {
         };
         some.settle_status();
         assert_eq!(some.status, EdgeLabelStatus::Partial);
-        assert!(some.detail.as_deref().unwrap_or_default().contains("1 failed (first error: boom)"));
+        assert!(
+            some.detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("1 failed (first error: boom)")
+        );
 
         let mut clean = EdgeLabelRun {
             status: EdgeLabelStatus::Completed,
@@ -1297,7 +1300,11 @@ mod tests {
         let state = AppState::new(library.path(), data.path()).await.unwrap();
         let id = PaperId::from_relative_path(Path::new("paper.pdf"));
         let run = state
-            .label_paper_edges(&id, AnalysisProvider::OpenRouter, EdgeLabelRequest::default())
+            .label_paper_edges(
+                &id,
+                AnalysisProvider::OpenRouter,
+                EdgeLabelRequest::default(),
+            )
             .await;
         assert_eq!(run.status, EdgeLabelStatus::Skipped);
         assert!(

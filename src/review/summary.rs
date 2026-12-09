@@ -220,10 +220,12 @@ fn summarize_label_versions(rubric: &Rubric, reviews: &[Review]) -> Vec<LabelVer
                 continue;
             };
             let version = item_version(claim_id);
-            let group = groups.entry(version.clone()).or_insert_with(|| LabelVersionSummary {
-                label_version: version.clone(),
-                ..LabelVersionSummary::default()
-            });
+            let group = groups
+                .entry(version.clone())
+                .or_insert_with(|| LabelVersionSummary {
+                    label_version: version.clone(),
+                    ..LabelVersionSummary::default()
+                });
             group.labels += 1;
             *group.verdicts.entry(verdict.clone()).or_default() += 1;
             if seen.insert(version) {
@@ -244,10 +246,12 @@ fn summarize_label_versions(rubric: &Rubric, reviews: &[Review]) -> Vec<LabelVer
         if values.is_empty() {
             continue;
         }
-        let group = groups.entry(version.clone()).or_insert_with(|| LabelVersionSummary {
-            label_version: version,
-            ..LabelVersionSummary::default()
-        });
+        let group = groups
+            .entry(version.clone())
+            .or_insert_with(|| LabelVersionSummary {
+                label_version: version,
+                ..LabelVersionSummary::default()
+            });
         group.score_mean = stat(values.into_iter()).mean;
     }
     groups.into_values().collect()
@@ -266,7 +270,12 @@ fn summarize_group(rubric: &Rubric, version: &str, reviews: &[&Review]) -> Group
     let components = rubric
         .components
         .iter()
-        .map(|component| (component.id.clone(), summarize_component(component, reviews)))
+        .map(|component| {
+            (
+                component.id.clone(),
+                summarize_component(component, reviews),
+            )
+        })
         .collect();
     GroupSummary {
         pipeline_version: version.to_owned(),
@@ -277,7 +286,10 @@ fn summarize_group(rubric: &Rubric, version: &str, reviews: &[&Review]) -> Group
     }
 }
 
-fn summarize_component(component: &super::RubricComponent, reviews: &[&Review]) -> ComponentSummary {
+fn summarize_component(
+    component: &super::RubricComponent,
+    reviews: &[&Review],
+) -> ComponentSummary {
     let grades = reviews
         .iter()
         .filter_map(|review| review.components.get(&component.id))
@@ -523,7 +535,8 @@ fn render_labels(rubric: &Rubric, summary: &Summary, text: &mut String) {
                 "  {:<14} {} v{}: accepted {}, rejected {}, edited {}, unreviewed {}, replaced {} (accept rate {})",
                 row.path,
                 row.model.as_deref().unwrap_or("-"),
-                row.prompt_version.map_or_else(|| "-".to_owned(), |version| version.to_string()),
+                row.prompt_version
+                    .map_or_else(|| "-".to_owned(), |version| version.to_string()),
                 row.accepted,
                 row.rejected,
                 row.edited,

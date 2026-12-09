@@ -106,7 +106,11 @@ fn dropped_warning(admission: &OutlineAdmission) -> Option<QualityWarning> {
         format!(
             " {} further entr{} repeated a heading already listed.",
             admission.duplicates,
-            if admission.duplicates == 1 { "y" } else { "ies" }
+            if admission.duplicates == 1 {
+                "y"
+            } else {
+                "ies"
+            }
         )
     } else {
         String::new()
@@ -213,7 +217,9 @@ mod tests {
         let settled = settle_fragment(&mut outline_answer, &draft, &pages);
         assert!(settled.warnings.is_empty());
         assert_eq!(
-            settled.outline.map(|admission| (admission.returned, admission.kept)),
+            settled
+                .outline
+                .map(|admission| (admission.returned, admission.kept)),
             Some((3, 3))
         );
         draft.insert("outline".to_owned(), outline_answer["outline"].clone());

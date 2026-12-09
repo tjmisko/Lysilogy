@@ -559,8 +559,14 @@ mod tests {
             year: Some(1994),
             ..DossierWork::default()
         });
-        assert!(dates(&Map::new(), &graph, Some(2001), today).contains("1994 (from the citation graph)"));
-        assert!(dates(&Map::new(), &dossier(), Some(2001), today).contains("2001 (from the PDF metadata)"));
+        assert!(
+            dates(&Map::new(), &graph, Some(2001), today)
+                .contains("1994 (from the citation graph)")
+        );
+        assert!(
+            dates(&Map::new(), &dossier(), Some(2001), today)
+                .contains("2001 (from the PDF metadata)")
+        );
         assert!(dates(&Map::new(), &dossier(), None, today).ends_with("year: unknown."));
     }
 

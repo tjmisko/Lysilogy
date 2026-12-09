@@ -129,9 +129,18 @@ impl EdgeLabelsPin {
 /// The key the edge labeler's grades are compared under: the labeler, its
 /// prompt version and, when known, the digest of its brief and schema.
 #[must_use]
-pub fn label_version(labeler: Option<&str>, prompt_version: u32, brief_digest: Option<&str>) -> String {
-    let digest = brief_digest.map(|digest| format!("+{digest}")).unwrap_or_default();
-    format!("{}@v{prompt_version}{digest}", labeler.unwrap_or("no labeler"))
+pub fn label_version(
+    labeler: Option<&str>,
+    prompt_version: u32,
+    brief_digest: Option<&str>,
+) -> String {
+    let digest = brief_digest
+        .map(|digest| format!("+{digest}"))
+        .unwrap_or_default();
+    format!(
+        "{}@v{prompt_version}{digest}",
+        labeler.unwrap_or("no labeler")
+    )
 }
 
 /// The key one sampled label's verdict is compared under.
@@ -274,7 +283,11 @@ fn snapshot_id(
     hasher.update([0]);
     // Keys are sorted before hashing, so the id depends on the content and
     // not on the order the analysis happened to be written in.
-    hasher.update(canonical(&Value::Object(fields.clone())).to_string().as_bytes());
+    hasher.update(
+        canonical(&Value::Object(fields.clone()))
+            .to_string()
+            .as_bytes(),
+    );
     let digest = hasher.finalize();
     digest
         .iter()

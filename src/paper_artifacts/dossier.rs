@@ -282,7 +282,11 @@ fn render_edge(text: &mut String, edge: &DossierEdgeLabel, citing: bool) {
         edge.relation,
         clip(&edge.reason, SUMMARY_CHARS)
     );
-    if let Some(quote) = edge.quote.as_deref().filter(|quote| !quote.trim().is_empty()) {
+    if let Some(quote) = edge
+        .quote
+        .as_deref()
+        .filter(|quote| !quote.trim().is_empty())
+    {
         let _ = write!(text, " Quote: \"{}\"", clip(quote, SUMMARY_CHARS));
     }
     text.push('\n');
@@ -410,13 +414,21 @@ mod tests {
         let mut mentioned = work("wm", Some("Mentioned"), 0.5, None);
         mentioned.edge = Some(label("background", Some("perfunctory")));
         let ids = select(
-            vec![work("wp", Some("Prominent"), 0.9, None), mentioned, leaned_on],
+            vec![
+                work("wp", Some("Prominent"), 0.9, None),
+                mentioned,
+                leaned_on,
+            ],
             3,
         )
         .into_iter()
         .map(|work| work.id)
         .collect::<Vec<_>>();
-        assert_eq!(ids, ["wl", "wp", "wm"], "a perfunctory label earns no priority");
+        assert_eq!(
+            ids,
+            ["wl", "wp", "wm"],
+            "a perfunctory label earns no priority"
+        );
     }
 
     #[test]
@@ -474,7 +486,10 @@ mod tests {
         );
         let summary = dossier.summary();
         assert_eq!(
-            summary.works[0].edge.as_ref().map(|edge| edge.relation.as_str()),
+            summary.works[0]
+                .edge
+                .as_ref()
+                .map(|edge| edge.relation.as_str()),
             Some("uses_method")
         );
         assert!(summary.works[1].citing && summary.works[1].edge.is_some());
