@@ -84,6 +84,14 @@ pub struct StoredMention {
 const ENTRY_COLUMNS: &str = "id, entry_key, ordinal, raw_text, printed_key, fields, page, \
      text_start, text_end, member_spans, region";
 
+/// Restricts `e` (a `source.bibliography_entry` of version `$1`) to the most
+/// recent extraction of that version's bibliography. An extractor upgrade
+/// stores a new record beside the old one; readers see only the newest.
+const LATEST_EXTRACTION: &str = "e.source_record_id is not distinct from (\
+     select latest.source_record_id from source.bibliography_entry latest \
+     where latest.citing_version_id = $1 \
+     order by latest.created_at desc, latest.id desc limit 1)";
+
 const MENTION_COLUMNS: &str = "m.id, m.assertion_id, m.entry_id, m.style, m.marker_text, m.page, \
      m.marker_start, m.marker_end, m.passage_start, m.passage_end, m.quote_or_anchor, m.rects";
 
@@ -182,8 +190,9 @@ impl EvidenceRepository {
         version: DocumentVersionId,
     ) -> Result<Vec<StoredEntry>> {
         let rows = sqlx::query(&format!(
-            "select {ENTRY_COLUMNS} from source.bibliography_entry \
-             where citing_version_id = $1 order by ordinal, entry_key"
+            "select {ENTRY_COLUMNS} from source.bibliography_entry e \
+             where e.citing_version_id = $1 and {LATEST_EXTRACTION} \
+             order by e.ordinal, e.entry_key"
         ))
         .bind(version.as_uuid())
         .fetch_all(&self.pool)
@@ -205,7 +214,8 @@ impl EvidenceRepository {
         let rows = sqlx::query(&format!(
             "select {columns}, r.candidate_work_id from source.bibliography_entry e \
              join graph.entry_resolution r on r.entry_id = e.id and r.status = 'accepted' \
-             where e.citing_version_id = $1 order by e.ordinal, e.entry_key"
+             where e.citing_version_id = $1 and {LATEST_EXTRACTION} \
+             order by e.ordinal, e.entry_key"
         ))
         .bind(version.as_uuid())
         .fetch_all(&self.pool)
@@ -218,6 +228,28 @@ impl EvidenceRepository {
                 ))
             })
             .collect()
+    }
+
+    /// Withdraw the unreviewed assertions that `version` made from entries of
+    /// any extraction other than `current`, so an extractor upgrade replaces
+    /// the old edges instead of adding to them. Reviewed (`accepted`)
+    /// assertions are kept. Returns how many were withdrawn.
+    pub async fn withdraw_superseded_assertions(
+        &self,
+        version: DocumentVersionId,
+        current: SourceRecordId,
+    ) -> Result<u64> {
+        let withdrawn = sqlx::query(
+            "update graph.citation_assertion a set status = 'withdrawn' \
+             from source.bibliography_entry e \
+             where e.id = a.entry_id and e.citing_version_id = $1 \
+               and e.source_record_id is distinct from $2 and a.status = 'asserted'",
+        )
+        .bind(version.as_uuid())
+        .bind(current.as_uuid())
+        .execute(&self.pool)
+        .await?;
+        Ok(withdrawn.rows_affected())
     }
 
     /// The Work an entry is currently accepted as, with how it was resolved.
@@ -648,6 +680,109 @@ mod tests {
         let locator: String = row.try_get("page_or_locator").expect("locator");
         assert_eq!(hash.len(), 64);
         assert_eq!(locator, "p.2");
+    }
+
+    #[tokio::test]
+    async fn should_read_only_the_newest_extraction_when_an_upgrade_stores_new_entries() {
+        let _guard = test_support::lock().await;
+        let Some(pool) = test_support::pool().await else {
+            eprintln!("skipping: LYSILOGY_TEST_DATABASE_URL not set");
+            return;
+        };
+        let repo = EvidenceRepository::new(pool.clone());
+        let citations = CitationRepository::new(pool.clone());
+        let version = new_version(&pool).await;
+        let citing = new_work(&pool).await;
+        let (fragment, reviewed, kept) = (
+            new_work(&pool).await,
+            new_work(&pool).await,
+            new_work(&pool).await,
+        );
+        let old_record = new_record(&pool).await;
+        let old = repo
+            .insert_entries(
+                version,
+                old_record,
+                &[sample_entry("bib-v1", 0), sample_entry("bib-v1", 1)],
+            )
+            .await
+            .expect("old entries");
+        citations
+            .add_entry_assertion(citing, fragment, old[0])
+            .await
+            .expect("superseded assertion");
+        let accepted = citations
+            .add_entry_assertion(citing, reviewed, old[1])
+            .await
+            .expect("reviewed assertion");
+        sqlx::query("update graph.citation_assertion set status = 'accepted' where id = $1")
+            .bind(accepted.as_uuid())
+            .execute(&pool)
+            .await
+            .expect("review");
+        for (at, entry) in old.iter().enumerate() {
+            repo.record_resolution(
+                *entry,
+                [fragment, reviewed][at],
+                ResolutionStatus::Accepted,
+                ResolutionMethod::LocalStub,
+                None,
+            )
+            .await
+            .expect("old resolution");
+        }
+
+        let new_record = new_record(&pool).await;
+        let new = repo
+            .insert_entries(version, new_record, &[sample_entry("bib-v2", 0)])
+            .await
+            .expect("new entries");
+        citations
+            .add_entry_assertion(citing, kept, new[0])
+            .await
+            .expect("current assertion");
+        repo.record_resolution(
+            new[0],
+            kept,
+            ResolutionStatus::Accepted,
+            ResolutionMethod::Identifier,
+            Some(1.0),
+        )
+        .await
+        .expect("new resolution");
+        let withdrawn = repo
+            .withdraw_superseded_assertions(version, new_record)
+            .await
+            .expect("withdraw");
+        assert_eq!(withdrawn, 1);
+        assert_eq!(
+            repo.withdraw_superseded_assertions(version, new_record)
+                .await
+                .expect("again"),
+            0
+        );
+
+        let edges = repo.local_edges(citing, version).await.expect("edges");
+        let cited = edges.iter().map(|edge| edge.0).collect::<Vec<_>>();
+        assert!(!cited.contains(&fragment), "superseded edge withdrawn");
+        assert!(cited.contains(&kept));
+        assert!(cited.contains(&reviewed), "reviewed edge kept");
+        assert_eq!(
+            citations
+                .edge_sources(&[(citing, fragment)])
+                .await
+                .expect("sources")
+                .len(),
+            0
+        );
+        let entries = repo.entries_for_version(version).await.expect("entries");
+        assert_eq!(
+            entries.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+            new
+        );
+        let resolved = repo.resolved_entries(version).await.expect("resolved");
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].1, kept);
     }
 
     #[tokio::test]
