@@ -1212,9 +1212,16 @@ mod tests {
         .await;
         let work = new_work(&graph, IdentifierScheme::Doi, &doi).await;
         held.link_to(work).await;
-        // The index builder cannot read a placeholder file, so local evidence fails.
-        std::fs::remove_file(&held.source).ok();
-        std::fs::write(&held.source, "").expect("empty file");
+        // An unreadable PDF only yields an empty index, so block the index
+        // cache instead: a directory where the index file belongs makes the
+        // reading-index build fail, and with it local evidence.
+        std::fs::create_dir_all(
+            held.state
+                .store
+                .paper_dir(&held.paper_id)
+                .join("reading-index.json"),
+        )
+        .expect("block the index cache");
 
         let report = held
             .state
