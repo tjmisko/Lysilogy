@@ -27,7 +27,9 @@ flip the flag when you have.
    rows. Paywalled papers (Akerlof 1970, several neighbours) are
    `needs-manual`: download them through a library and save them under the
    file name the table prints. Papers go to `<target>/<filename>`, neighbours
-   to `<target>/neighbours/<paper id>/<neighbour id>.pdf`. `--dry-run` shows
+   to `<target>/neighbours/<paper id>/`, all named in the library's
+   `Author et al. - Year - Title.pdf` convention so unanalysed papers still
+   give the library usable title, year and author hints. `--dry-run` shows
    the plan; `--only card1990` limits it to one paper.
 
 2. **Add the folder to the library** (the home page's folder list) and analyse

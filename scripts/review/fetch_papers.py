@@ -13,9 +13,12 @@ Usage, from the repository root:
     python3 scripts/review/fetch_papers.py --target ~/Papers/review-set --only card1990 --dry-run
 
 Papers land at <target>/<filename>; neighbours at
-<target>/neighbours/<paper id>/<neighbour id>.pdf. Point a Lysilogy library
-folder at <target> (the home page's folder list) so the review panel can find
-the papers.
+<target>/neighbours/<paper id>/<name>. Both follow the library's
+"Author et al. - Year - Title.pdf" convention (library_filename) so the library
+reads usable title, year and author hints from them before any analysis; the
+manifest's filename must equal library_filename of its entry. Point a Lysilogy
+library folder at <target> (the home page's folder list) so the review panel
+can find the papers.
 """
 from __future__ import annotations
 
@@ -33,6 +36,10 @@ DEFAULT_MANIFEST = Path(__file__).resolve().parents[2] / "eval" / "review" / "pa
 # A generic client name: no personal contact details leave this machine.
 USER_AGENT = "Mozilla/5.0 (compatible; paper-fetch/1.0)"
 MAX_BYTES = 80 * 1024 * 1024
+# File names stay well under the usual 255-byte limit.
+MAX_NAME_BYTES = 240
+# Characters some file systems refuse, dropped from saved names.
+UNSAFE_NAME_CHARACTERS = '\\/:*?"<>|'
 
 FETCHED = "fetched"
 PRESENT = "present"
@@ -122,13 +129,69 @@ def manual_hint(entry: dict) -> str:
     return "search by title"
 
 
+def author_family(name: str) -> str:
+    """The family name of a printed author: before a comma, else the last word."""
+    name = name.strip()
+    if "," in name:
+        return name.split(",", 1)[0].strip()
+    words = name.split()
+    return words[-1] if words else ""
+
+
+def author_label(authors: object) -> str:
+    """`Family`, `Family and Family`, or `Family et al.`, as the library names files."""
+    if not isinstance(authors, list):
+        return ""
+    families = [author_family(author) for author in authors if isinstance(author, str)]
+    families = [family for family in families if family]
+    if not families:
+        return ""
+    if len(families) == 1:
+        return families[0]
+    if len(families) == 2:
+        return f"{families[0]} and {families[1]}"
+    return f"{families[0]} et al."
+
+
+def clean_name_part(text: str) -> str:
+    for character in UNSAFE_NAME_CHARACTERS:
+        text = text.replace(character, "")
+    return " ".join(text.split())
+
+
+def library_filename(entry: dict, fallback_title: str) -> str:
+    """`Author et al. - Year - Title.pdf`, leaving out the parts the entry lacks.
+
+    The library parses these names into title, year and first-author hints.
+    """
+    title = clean_name_part(str(entry.get("title") or "")) or clean_name_part(fallback_title)
+    year = entry.get("year")
+    parts = [clean_name_part(author_label(entry.get("authors")))]
+    parts.append(str(year) if isinstance(year, int) and not isinstance(year, bool) and 1400 <= year <= 2200 else "")
+    prefix = " - ".join(part for part in parts if part)
+    prefix = f"{prefix} - " if prefix else ""
+    budget = MAX_NAME_BYTES - len(prefix.encode()) - len(".pdf")
+    while len(title.encode()) > budget and " " in title:
+        title = title.rsplit(" ", 1)[0]
+    title = title.encode()[:budget].decode(errors="ignore").strip()
+    return f"{prefix}{title}.pdf"
+
+
 def plan_jobs(manifest: dict, target: Path, include_neighbours: bool, only: Iterable[str] = ()) -> list[Job]:
     wanted = set(only)
     jobs: list[Job] = []
     for paper in manifest["papers"]:
         if wanted and paper["id"] not in wanted:
             continue
-        jobs.append(Job(paper["id"], paper["title"], candidate_urls(paper), target / paper["filename"], manual_hint(paper)))
+        jobs.append(
+            Job(
+                paper["id"],
+                paper["title"],
+                candidate_urls(paper),
+                target / paper["filename"],
+                manual_hint(paper),
+            )
+        )
         if not include_neighbours:
             continue
         for neighbour in paper.get("neighbours", []):
@@ -137,7 +200,7 @@ def plan_jobs(manifest: dict, target: Path, include_neighbours: bool, only: Iter
                     f"{paper['id']}/{neighbour['id']}",
                     neighbour.get("title", neighbour["id"]),
                     candidate_urls(neighbour),
-                    target / "neighbours" / paper["id"] / f"{neighbour['id']}.pdf",
+                    target / "neighbours" / paper["id"] / library_filename(neighbour, neighbour["id"]),
                     manual_hint(neighbour),
                 )
             )

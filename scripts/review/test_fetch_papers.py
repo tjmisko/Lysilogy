@@ -19,12 +19,21 @@ def manifest(**overrides):
     paper = {
         "id": "card1990",
         "title": "The Impact of the Mariel Boatlift",
-        "filename": "card1990.pdf",
+        "authors": ["David Card"],
+        "year": 1990,
+        "filename": "Card - 1990 - The Impact of the Mariel Boatlift.pdf",
         "doi": "10.1177/001979399004300205",
         "urls": ["https://example.org/a.pdf", "https://example.org/b.pdf"],
         "neighbours": [
             {"id": "borjas2017", "title": "Reappraisal", "urls": [], "why": "Critique."},
-            {"id": "peri2019", "title": "Synthetic control", "arxiv": "1234.5678", "why": "Critique."},
+            {
+                "id": "peri2019",
+                "title": "Synthetic control",
+                "authors": ["Giovanni Peri", "Vasil Yasenov"],
+                "year": 2019,
+                "arxiv": "1234.5678",
+                "why": "Critique.",
+            },
         ],
     }
     paper.update(overrides)
@@ -68,11 +77,59 @@ class PlanTests(unittest.TestCase):
         target = Path("/library/review")
         jobs = f.plan_jobs(manifest(), target, include_neighbours=True)
         self.assertEqual([job.key for job in jobs], ["card1990", "card1990/borjas2017", "card1990/peri2019"])
-        self.assertEqual(jobs[0].path, target / "card1990.pdf")
-        self.assertEqual(jobs[2].path, target / "neighbours" / "card1990" / "peri2019.pdf")
+        self.assertEqual(jobs[0].path, target / "Card - 1990 - The Impact of the Mariel Boatlift.pdf")
+        self.assertEqual(jobs[1].path, target / "neighbours" / "card1990" / "Reappraisal.pdf")
+        self.assertEqual(
+            jobs[2].path, target / "neighbours" / "card1990" / "Peri and Yasenov - 2019 - Synthetic control.pdf"
+        )
         self.assertEqual(jobs[2].urls, ["https://arxiv.org/pdf/1234.5678"])
         self.assertEqual(len(f.plan_jobs(manifest(), target, include_neighbours=False)), 1)
         self.assertEqual(f.plan_jobs(manifest(), target, True, only=["other"]), [])
+
+
+class FilenameTests(unittest.TestCase):
+    def test_should_use_et_al_when_there_are_three_or_more_authors(self):
+        entry = {"title": "Attention Is All You Need", "authors": ["Ashish Vaswani", "Noam Shazeer", "Niki Parmar"], "year": 2017}
+        self.assertEqual(f.library_filename(entry, "x"), "Vaswani et al. - 2017 - Attention Is All You Need.pdf")
+
+    def test_should_join_two_family_names_when_there_are_two_authors(self):
+        entry = {"title": "Minimum Wages", "authors": ["David Card", "Krueger, Alan B."], "year": 1994}
+        self.assertEqual(f.library_filename(entry, "x"), "Card and Krueger - 1994 - Minimum Wages.pdf")
+
+    def test_should_drop_characters_file_systems_refuse_when_the_title_has_them(self):
+        entry = {"title": 'The Market for "Lemons": Quality / Risk?', "authors": ["George A. Akerlof"], "year": 1970}
+        self.assertEqual(f.library_filename(entry, "x"), "Akerlof - 1970 - The Market for Lemons Quality Risk.pdf")
+
+    def test_should_leave_out_missing_parts_when_authors_or_year_are_absent(self):
+        self.assertEqual(f.library_filename({"title": "T", "year": 2001}, "x"), "2001 - T.pdf")
+        self.assertEqual(f.library_filename({"title": "T", "authors": ["A B"]}, "x"), "B - T.pdf")
+        self.assertEqual(f.library_filename({"title": "T", "authors": [], "year": None}, "x"), "T.pdf")
+
+    def test_should_ignore_malformed_authors_and_years_when_naming(self):
+        entry = {"title": "T", "authors": ["  ", 7, None], "year": "2001"}
+        self.assertEqual(f.library_filename(entry, "x"), "T.pdf")
+        self.assertEqual(f.library_filename({"title": "T", "authors": "Card", "year": True}, "x"), "T.pdf")
+        self.assertEqual(f.library_filename({"title": "T", "year": 99999}, "x"), "T.pdf")
+
+    def test_should_fall_back_to_the_id_when_the_title_is_blank(self):
+        self.assertEqual(f.library_filename({"title": "  ", "year": 2001}, "peri2019"), "2001 - peri2019.pdf")
+
+    def test_should_shorten_the_title_at_a_word_when_the_name_is_too_long(self):
+        entry = {"title": " ".join(["Word"] * 100), "authors": ["Ana Ñúñez"], "year": 2020}
+        name = f.library_filename(entry, "x")
+        self.assertLessEqual(len(name.encode()), f.MAX_NAME_BYTES)
+        self.assertTrue(name.startswith("Ñúñez - 2020 - Word Word"), name)
+        self.assertTrue(name.endswith(" Word.pdf"), name)
+
+    def test_should_keep_committed_filenames_equal_to_library_filename_when_the_manifest_changes(self):
+        for paper in f.load_manifest(f.DEFAULT_MANIFEST)["papers"]:
+            self.assertEqual(paper["filename"], f.library_filename(paper, paper["id"]), paper["id"])
+
+    def test_should_name_every_committed_paper_by_author_year_and_title(self):
+        for job in f.plan_jobs(f.load_manifest(f.DEFAULT_MANIFEST), Path("/t"), include_neighbours=True):
+            pieces = job.path.stem.split(" - ")
+            self.assertEqual(len(pieces), 3, job.path.name)
+            self.assertTrue(pieces[1].isdigit(), job.path.name)
 
 
 class ObtainTests(unittest.TestCase):
@@ -105,6 +162,7 @@ class ObtainTests(unittest.TestCase):
         failed = f.obtain(self.job(["https://a.example/x"]), fetch)
         self.assertEqual(failed.status, f.FAILED)
         self.assertIn("save it by hand", failed.detail)
+        self.assertTrue(failed.detail.endswith(str(self.target / "card1990.pdf")), failed.detail)
         manual = f.obtain(self.job([]), fetch)
         self.assertEqual(manual.status, f.MANUAL)
         self.assertIn("doi:10.1/x", manual.detail)

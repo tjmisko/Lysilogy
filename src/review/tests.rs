@@ -450,7 +450,10 @@ fn should_export_issues_with_the_output_they_flag() -> Result<()> {
 #[test]
 fn should_match_library_papers_to_the_manifest() -> Result<()> {
     let manifest = Manifest::bundled()?;
-    let by_file = overview("card1990-mariel-boatlift.pdf", "Untitled scan");
+    let by_file = overview(
+        "Card - 1990 - The Impact of the Mariel Boatlift on the Miami Labor Market.pdf",
+        "Untitled scan",
+    );
     assert_eq!(
         manifest_match(&manifest, &by_file).map(|entry| entry.id.as_str()),
         Some("card1990")
@@ -475,8 +478,14 @@ async fn should_report_progress_across_the_evaluation_set() -> Result<()> {
     store.initialize().await?;
     let manifest = Manifest::bundled()?;
     let rubric = Rubric::bundled()?;
-    let analysed = overview("autor2013-china-syndrome.pdf", "The China Syndrome");
-    let present = overview("card1990-mariel-boatlift.pdf", "Mariel");
+    let analysed = overview(
+        "Autor et al. - 2013 - The China Syndrome Local Labor Market Effects of Import Competition in the United States.pdf",
+        "The China Syndrome",
+    );
+    let present = overview(
+        "Card - 1990 - The Impact of the Mariel Boatlift on the Miami Labor Market.pdf",
+        "Mariel",
+    );
     let paper_dir = store.paper_dir(&analysed.id);
     tokio::fs::create_dir_all(&paper_dir)
         .await

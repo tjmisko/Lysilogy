@@ -282,7 +282,7 @@ mod tests {
     async fn should_save_a_review_against_the_current_output_and_summarise_it() {
         let library = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
-        let filename = "autor2013-china-syndrome.pdf";
+        let filename = "Autor et al. - 2013 - The China Syndrome Local Labor Market Effects of Import Competition in the United States.pdf";
         tokio::fs::write(library.path().join(filename), b"discovery fixture")
             .await
             .unwrap();
