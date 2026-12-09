@@ -6,7 +6,7 @@ use lysilogy_core::names::looks_like_person_name;
 
 use super::{
     ExtractedEntry, PageRect, SourceToken, TextSpan,
-    fields::{author_year_prefix, parse_fields},
+    fields::{author_year_prefix, parse_fields, repeated_author_marker},
     source::{Source, label_regex, pattern, year_regex},
 };
 
@@ -62,7 +62,7 @@ pub(super) fn extract_entries(source: &Source<'_>) -> (Vec<ExtractedEntry>, Text
         .iter()
         .find(|block| {
             block.heading
-                && pattern!(r"(?i)^(?:(?:\d+|[IVXLCDM]+)[.\s]+)?(?:appendix|appendices|supplement|acknowledg)")
+                && pattern!(r"(?i)^(?:(?:\d+|[IVXLCDM]+)[.\s]+)?(?:appendix|appendices|supplement|acknowledg|linked citations)")
                     .is_match(source.text(block.span).unwrap_or_default().trim())
         })
         .map_or_else(|| source.len_utf16(), |block| block.span.start);
@@ -76,7 +76,22 @@ pub(super) fn extract_entries(source: &Source<'_>) -> (Vec<ExtractedEntry>, Text
     .enumerate()
     .map(|(ordinal, entry)| extracted_entry(source, entry, ordinal))
     .collect();
-    (entries, TextSpan { start, end })
+    (inherit_repeated_authors(entries), TextSpan { start, end })
+}
+
+/// `———. "Title."` repeats the preceding entry's authors. The printed dash
+/// carries no names of its own, so the previous entry's authors apply.
+fn inherit_repeated_authors(mut entries: Vec<ExtractedEntry>) -> Vec<ExtractedEntry> {
+    for at in 1..entries.len() {
+        if entries[at].fields.authors.value.is_some()
+            || entries[at].fields.printed_key.value.is_some()
+            || repeated_author_marker(&entries[at].raw_text).is_none()
+        {
+            continue;
+        }
+        entries[at].fields.authors = entries[at - 1].fields.authors.clone();
+    }
+    entries
 }
 
 struct EntryLabel {
@@ -211,6 +226,20 @@ fn split_entries<'a>(source: &Source<'_>, blocks: impl Iterator<Item = &'a Block
         .map(|block| (block, entry_labels(source, block.span)))
         .collect::<Vec<_>>();
     let supported_starts = dotted_sequence_starts(source, &blocks);
+    // A year that opens a wrapped line is not a printed key unless an
+    // adjacent dotted sequence supports it; such a list is still unkeyed.
+    let unkeyed = blocks.iter().all(|(block, labels)| {
+        let base = source.byte(block.span.start).unwrap_or_default();
+        labels.iter().all(|label| {
+            label.publication_year && !supported_starts.contains(&(base + label.start))
+        })
+    });
+    if unkeyed
+        && let Some(entries) =
+            hanging_indent_entries(source, blocks.iter().map(|(block, _)| *block))
+    {
+        return entries;
+    }
     let mut entries: Vec<Entry> = Vec::new();
     for (block, candidates) in blocks {
         let text = source.text(block.span).unwrap_or_default();
@@ -300,6 +329,205 @@ fn split_entries<'a>(source: &Source<'_>, blocks: impl Iterator<Item = &'a Block
         }
     }
     entries
+}
+
+/// Horizontal tolerance, in page units, for two lines sharing a left edge.
+const LEFT_EDGE_TOLERANCE: f32 = 2.5;
+/// Accepted hanging-indent depth range, in page units.
+const HANGING_INDENT_MIN: f32 = 3.5;
+const HANGING_INDENT_MAX: f32 = 25.0;
+
+/// One printed line of the reference list, reconstructed from word geometry.
+struct PrintedLine<'a> {
+    first: &'a SourceToken,
+    left: f32,
+    center: f32,
+    height: f32,
+}
+
+/// Running heads, folios, and repository footers interleaved with entries.
+fn page_furniture(text: &str) -> bool {
+    let text = text.trim();
+    if pattern!(r"^\d{1,4}$").is_match(text)
+        || pattern!(r"(?i)^https?://(?:www\.)?jstor\.org/?$").is_match(text)
+    {
+        return true;
+    }
+    let lettered = text
+        .split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphabetic))
+        .count();
+    !text.chars().any(char::is_lowercase)
+        && (lettered >= 3 || pattern!(r"^VOL\.?\s*\d+").is_match(text))
+}
+
+fn first_rect(token: &SourceToken) -> Option<PageRect> {
+    token.rects.first().copied().filter(|rect| {
+        [rect.x_min, rect.x_max, rect.y_min, rect.y_max]
+            .into_iter()
+            .all(f32::is_finite)
+            && rect.x_max > rect.x_min
+            && rect.y_max > rect.y_min
+    })
+}
+
+/// Group word tokens into printed lines. A line ends on a page change, a large
+/// vertical jump (column change), or a downward step back to the left.
+fn printed_lines<'a>(tokens: impl Iterator<Item = &'a SourceToken>) -> Vec<PrintedLine<'a>> {
+    let mut lines: Vec<PrintedLine<'a>> = Vec::new();
+    let mut previous: Option<(&SourceToken, PageRect)> = None;
+    for token in tokens {
+        let Some(rect) = first_rect(token) else {
+            continue;
+        };
+        let center = rect.y_min.midpoint(rect.y_max);
+        let height = rect.y_max - rect.y_min;
+        let breaks = previous.is_none_or(|(before, last)| {
+            let tall = height.max(last.y_max - last.y_min);
+            let drop = center - last.y_min.midpoint(last.y_max);
+            before.page != token.page
+                || drop.abs() > tall * 1.5
+                || (drop > tall * 0.5 && rect.x_min < last.x_max)
+        });
+        if breaks {
+            lines.push(PrintedLine {
+                first: token,
+                left: rect.x_min,
+                center,
+                height,
+            });
+        }
+        previous = Some((token, token.rects.last().copied().unwrap_or(rect)));
+    }
+    lines
+}
+
+/// `———.` and OCR renderings of it (`.`, `-.`, `. -`) open an entry that
+/// repeats the preceding authors.
+fn repeated_author_line(line: &PrintedLine<'_>) -> bool {
+    pattern!(r"^(?:[-–—_]+\.?|\.)$").is_match(&line.first.text)
+}
+
+/// Token offsets that open entries in a hanging-indent reference list, or
+/// `None` when the printed geometry does not show a hanging indent.
+fn hanging_indent_starts(lines: &[PrintedLine<'_>]) -> Option<BTreeSet<usize>> {
+    // A run is one column on one page: lines that keep moving down the page.
+    let mut runs: Vec<&[PrintedLine<'_>]> = Vec::new();
+    let mut run_start = 0;
+    for at in 1..=lines.len() {
+        let breaks = lines.get(at).is_none_or(|line| {
+            let before = &lines[at - 1];
+            line.first.page != before.first.page || line.center < before.center - line.height
+        });
+        if breaks {
+            runs.push(&lines[run_start..at]);
+            run_start = at;
+        }
+    }
+    let margin = |run: &[PrintedLine<'_>]| {
+        run.iter()
+            .map(|line| line.left)
+            .fold(f32::INFINITY, f32::min)
+    };
+    let is_start_level =
+        |line: &PrintedLine<'_>, margin: f32| line.left - margin <= LEFT_EDGE_TOLERANCE;
+    let is_continuation_level = |line: &PrintedLine<'_>, margin: f32| {
+        (HANGING_INDENT_MIN..=HANGING_INDENT_MAX).contains(&(line.left - margin))
+    };
+    let two_level = |run: &[PrintedLine<'_>]| {
+        let margin = margin(run);
+        run.iter().any(|line| is_start_level(line, margin))
+            && run.iter().any(|line| is_continuation_level(line, margin))
+    };
+    let mut start_edges = Vec::new();
+    let mut continuation_edges = Vec::new();
+    let (mut levelled, mut total, mut start_lines) = (0_usize, 0_usize, 0_usize);
+    for run in runs.iter().filter(|run| two_level(run)) {
+        let margin = margin(run);
+        start_edges.push(margin);
+        for line in *run {
+            total += 1;
+            if is_start_level(line, margin) {
+                levelled += 1;
+                start_lines += 1;
+            } else if is_continuation_level(line, margin) {
+                levelled += 1;
+                continuation_edges.push(line.left);
+            }
+        }
+    }
+    // Most lines must sit on one of the two edges; otherwise the variation is
+    // ragged layout, not a hanging indent.
+    if start_lines < 2 || levelled * 4 < total * 3 {
+        return None;
+    }
+    let near = |edges: &[f32], left: f32| {
+        edges
+            .iter()
+            .any(|edge| (edge - left).abs() <= LEFT_EDGE_TOLERANCE)
+    };
+    let mut starts = BTreeSet::new();
+    for run in runs {
+        let (margin, two_level) = (margin(run), two_level(run));
+        for line in run {
+            let start = if two_level {
+                is_start_level(line, margin)
+                    || (repeated_author_line(line) && !is_continuation_level(line, margin))
+            } else {
+                // A column holding only one edge is classified by the edges
+                // established in other columns; unknown edges continue.
+                (near(&start_edges, line.left) || repeated_author_line(line))
+                    && !near(&continuation_edges, line.left)
+            };
+            if start {
+                starts.insert(line.first.start);
+            }
+        }
+    }
+    Some(starts)
+}
+
+/// Split an unkeyed reference list at hanging-indent entry starts. Reading
+/// text joins physical lines with spaces and merges or splits paragraphs
+/// independently of entries, so only the printed line geometry marks where
+/// an author-first entry begins.
+fn hanging_indent_entries<'a>(
+    source: &Source<'_>,
+    blocks: impl Iterator<Item = &'a Block>,
+) -> Option<Vec<Entry>> {
+    let blocks = blocks
+        .filter(|block| !page_furniture(source.text(block.span).unwrap_or_default()))
+        .collect::<Vec<_>>();
+    let lines = printed_lines(blocks.iter().flat_map(|block| source.tokens(block.span)));
+    let starts = hanging_indent_starts(&lines)?;
+    let mut entries: Vec<Entry> = Vec::new();
+    for block in blocks {
+        let cuts = starts
+            .range(block.span.start..block.span.end)
+            .copied()
+            .collect::<Vec<_>>();
+        let mut pieces = Vec::new();
+        if cuts.first() != Some(&block.span.start) {
+            pieces.push((block.span.start, false));
+        }
+        pieces.extend(cuts.iter().map(|cut| (*cut, true)));
+        for (at, (start, opens)) in pieces.iter().copied().enumerate() {
+            let end = pieces.get(at + 1).map_or(block.span.end, |next| next.0);
+            let span = TextSpan { start, end };
+            if source.text(span).is_none_or(|text| text.trim().is_empty()) {
+                continue;
+            }
+            if !opens && let Some(previous) = entries.last_mut() {
+                previous.spans.push(span);
+                continue;
+            }
+            entries.push(Entry {
+                spans: vec![span],
+                key: None,
+            });
+        }
+    }
+    Some(entries)
 }
 
 fn entry_text(source: &Source<'_>, entry: &Entry) -> String {

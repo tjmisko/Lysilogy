@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 pub use fields::{BibliographicFields, FieldConfidence, ParsedField, parse_fields};
 
 /// Version tag recorded with every extraction.
-pub const EXTRACTOR_VERSION: &str = "bib-v1";
+pub const EXTRACTOR_VERSION: &str = "bib-v2";
 
 /// A half-open range of UTF-16 code units.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1430,5 +1430,855 @@ pub(crate) mod tests {
         assert_eq!(result.entries[1].fields.year.value.as_deref(), Some("2018"));
         assert_eq!(result.mentions.len(), 2);
         assert!(result.unresolved.is_empty());
+    }
+
+    /// One printed line: text, left edge, top edge, page.
+    type PrintedLine<'a> = (&'a str, f32, f32, u32);
+
+    /// Build a source text from paragraphs of printed lines. Lines inside a
+    /// paragraph are joined by spaces, as the reading index joins physical PDF
+    /// lines, so only word geometry records where each line began.
+    fn printed_fixture(paragraphs: &[(&str, &[PrintedLine<'_>])]) -> SourceText {
+        let mut index = SourceText::default();
+        for (kind, lines) in paragraphs {
+            let start = index.text.encode_utf16().count();
+            for (at, (line, x, y, page)) in lines.iter().enumerate() {
+                if at > 0 {
+                    index.text.push(' ');
+                }
+                let line_start = index.text.len();
+                index.text.push_str(line);
+                for word in pattern!(r"\S+").find_iter(line) {
+                    let left = f32::from(u16::try_from(word.start()).unwrap());
+                    let right = f32::from(u16::try_from(word.end()).unwrap());
+                    index.tokens.push(SourceToken {
+                        start: index.text[..line_start + word.start()]
+                            .encode_utf16()
+                            .count(),
+                        end: index.text[..line_start + word.end()].encode_utf16().count(),
+                        page: *page,
+                        text: word.as_str().to_owned(),
+                        rects: vec![PageRect {
+                            x_min: left.mul_add(4.5, *x),
+                            x_max: right.mul_add(4.5, *x) - 1.0,
+                            y_min: *y,
+                            y_max: y + 9.6,
+                        }],
+                    });
+                }
+            }
+            let end = index.text.encode_utf16().count();
+            let page = lines.first().map_or(1, |line| line.3);
+            index.paragraphs.push(SourceParagraph {
+                start,
+                end,
+                kind: (*kind).to_owned(),
+                spans: vec![],
+            });
+            index.sentences.push(TextSpan { start, end });
+            if let Some(existing) = index.pages.iter_mut().find(|known| known.number == page) {
+                existing.end = end;
+            } else {
+                index.pages.push(SourcePage {
+                    number: page,
+                    start,
+                    end,
+                });
+            }
+            index.text.push_str("\n\n");
+        }
+        index
+    }
+
+    fn titles(result: &Bibliography) -> Vec<&str> {
+        result
+            .entries
+            .iter()
+            .map(|entry| entry.fields.title.value.as_deref().unwrap_or_default())
+            .collect()
+    }
+
+    fn first_authors(result: &Bibliography) -> Vec<&str> {
+        result
+            .entries
+            .iter()
+            .map(|entry| {
+                entry
+                    .fields
+                    .authors
+                    .value
+                    .as_ref()
+                    .and_then(|authors| authors.first())
+                    .map_or("", String::as_str)
+            })
+            .collect()
+    }
+
+    /// Card and Krueger (1994), AER: references page one, column two, grouped
+    /// into paragraphs exactly as the reading index grouped them.
+    fn card_krueger_first_column() -> Vec<(&'static str, Vec<PrintedLine<'static>>)> {
+        vec![
+            (
+                "body",
+                vec![(
+                    "Card and Krueger (1992b) and Brown et al. (1983) agree.",
+                    60.0,
+                    100.0,
+                    20,
+                )],
+            ),
+            ("heading", vec![("REFERENCES", 327.6, 174.4, 21)]),
+            (
+                "body",
+                vec![
+                    (
+                        "Brown, Charles; Gilroy, Curtis and Kohen, Andrew. \"The Effect of the Minimum Wage",
+                        266.6,
+                        197.2,
+                        21,
+                    ),
+                    ("on Employment and Unemployment.\"", 277.0, 218.1, 21),
+                    (
+                        "Journal of Economic Literature, June 1982,",
+                        276.0,
+                        229.1,
+                        21,
+                    ),
+                    ("20(2), pp. 487-528.", 276.7, 239.9, 21),
+                ],
+            ),
+            (
+                "list",
+                vec![(". \"Time Series Evidence on the Ef-", 298.1, 251.0, 21)],
+            ),
+            (
+                "body",
+                vec![
+                    ("fect of the Minimum Wage on Youth", 277.0, 261.8, 21),
+                    (
+                        "Employment and Unemployment.\" Journal of Human Resources, Winter 1983,",
+                        277.2,
+                        272.8,
+                        21,
+                    ),
+                    ("18(1), pp. 3-31.", 277.0, 294.7, 21),
+                ],
+            ),
+            (
+                "body",
+                vec![("Burdett, Kenneth and Mortensen, Dale T.", 266.9, 306.6, 21)],
+            ),
+            (
+                "body",
+                vec![
+                    ("\"Equilibrium Wage Differentials and", 277.2, 316.5, 21),
+                    ("Employer Size.\" Center for Mathematical", 277.2, 327.5, 21),
+                    ("Science Discussion Paper No. 860, North-", 277.2, 349.4, 21),
+                ],
+            ),
+            (
+                "body",
+                vec![
+                    ("western University, October 1989.", 276.7, 360.4, 21),
+                    (
+                        "Bureau of National Affairs. Daily Labor Report.",
+                        267.1,
+                        372.4,
+                        21,
+                    ),
+                    (
+                        "Washington, DC: Bureau of National Affairs, 5 May 1990.",
+                        276.9,
+                        393.3,
+                        21,
+                    ),
+                ],
+            ),
+            (
+                "list",
+                vec![(". Labor Relations Reporter Wages and", 298.3, 404.1, 21)],
+            ),
+            (
+                "body",
+                vec![
+                    ("Hours Manual. Washington, DC: Bureau", 276.7, 415.1, 21),
+                    ("of National Affairs, irregular.", 277.2, 426.2, 21),
+                    (
+                        "Card, David. \"Using Regional Variation in",
+                        267.4,
+                        437.9,
+                        21,
+                    ),
+                    ("Wages To Measure the Effects of the", 277.0, 448.0, 21),
+                    ("Federal Minimum Wage.\" Industrial and", 277.2, 458.8, 21),
+                    ("Labor Relations Reuiew, October 1992a,", 276.5, 469.9, 21),
+                    ("46(1), pp. 22-37.", 277.0, 480.9, 21),
+                ],
+            ),
+            (
+                "list",
+                vec![(". \"Do Minimum Wages Reduce Em-", 298.3, 491.7, 21)],
+            ),
+            (
+                "body",
+                vec![(
+                    "ployment? A Case Study of California, 1987-89.\" Industrial and Labor Relations",
+                    277.2,
+                    502.7,
+                    21,
+                )],
+            ),
+            (
+                "body",
+                vec![("Reuiew, October 1992b, 46(1), pp. 38-54.", 276.5, 524.8, 21)],
+            ),
+            (
+                "footnote",
+                vec![
+                    (
+                        "Katz, Lawrence F. and Krueger, Alan B. \"The",
+                        267.1,
+                        602.1,
+                        21,
+                    ),
+                    ("Effect of the Minimum Wage on the Fast", 277.2, 612.2, 21),
+                    (
+                        "Food Industry.\" Industrial and Labor Re-",
+                        277.2,
+                        623.2,
+                        21,
+                    ),
+                    (
+                        "lations Reuiew, October 1992, 46(1), pp. 6-21.",
+                        277.0,
+                        634.0,
+                        21,
+                    ),
+                ],
+            ),
+        ]
+    }
+
+    fn built(paragraphs: &[(&'static str, Vec<PrintedLine<'static>>)]) -> SourceText {
+        let borrowed = paragraphs
+            .iter()
+            .map(|(kind, lines)| (*kind, lines.as_slice()))
+            .collect::<Vec<_>>();
+        printed_fixture(&borrowed)
+    }
+
+    #[test]
+    fn should_split_entries_at_hanging_indents_when_economics_references_share_paragraphs() {
+        let result = extract(&built(&card_krueger_first_column()));
+        assert_eq!(
+            titles(&result),
+            [
+                "The Effect of the Minimum Wage on Employment and Unemployment",
+                "Time Series Evidence on the Effect of the Minimum Wage on Youth Employment and Unemployment",
+                "Equilibrium Wage Differentials and Employer Size",
+                "Daily Labor Report",
+                "Labor Relations Reporter Wages and Hours Manual",
+                "Using Regional Variation in Wages To Measure the Effects of the Federal Minimum Wage",
+                "Do Minimum Wages Reduce Employment? A Case Study of California, 1987-89",
+                "The Effect of the Minimum Wage on the Fast Food Industry",
+            ]
+        );
+        assert_eq!(
+            first_authors(&result),
+            [
+                "Brown, Charles",
+                "Brown, Charles",
+                "Burdett, Kenneth",
+                "Bureau of National Affairs",
+                "Bureau of National Affairs",
+                "Card, David",
+                "Card, David",
+                "Katz, Lawrence F.",
+            ]
+        );
+        assert_eq!(
+            result.entries[0].fields.authors.value.as_ref().unwrap(),
+            &["Brown, Charles", "Gilroy, Curtis", "Kohen, Andrew"]
+        );
+        assert_eq!(
+            result.entries[7].fields.authors.value.as_ref().unwrap(),
+            &["Katz, Lawrence F.", "Krueger, Alan B."]
+        );
+        let years = result
+            .entries
+            .iter()
+            .map(|entry| entry.fields.year.value.as_deref().unwrap_or_default())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            years,
+            ["1982", "1983", "1989", "1990", "", "1992a", "1992b", "1992"]
+        );
+        assert_eq!(
+            result.entries[0].fields.venue.value.as_deref(),
+            Some("Journal of Economic Literature")
+        );
+        assert_eq!(
+            result
+                .mentions
+                .iter()
+                .map(|mention| mention.marker_text.as_str())
+                .collect::<Vec<_>>(),
+            ["Card and Krueger (1992b)", "Brown et al. (1983)"]
+        );
+        assert_eq!(result.mentions[0].entry_ordinal, 6);
+        assert_eq!(result.mentions[1].entry_ordinal, 1);
+    }
+
+    #[test]
+    fn should_drop_running_heads_and_folios_when_entries_continue_on_the_next_page() {
+        let mut paragraphs = card_krueger_first_column();
+        paragraphs.extend([
+            ("body", vec![("VOL. 84 NO. 4", 58.3, 69.6, 22)]),
+            ("body", vec![("CARD AND KRUEGER: MINIMUM WAGE AND EMPLOYMENT", 160.0, 69.6, 22)]),
+            ("body", vec![("Lester, Richard A. \"Employment Effects of", 58.1, 93.5, 22)]),
+            ("body", vec![("Minimum Wages.\" Industrial and Labor Relations Reuiew, January 1960, 13, pp. 254-64.", 67.9, 103.4, 22)]),
+            ("list", vec![(". The economics of labor, 2nd Ed.", 89.5, 136.3, 22)]),
+            ("body", vec![
+                ("New York: Macmillan, 1964.", 68.2, 147.1, 22),
+                ("Machin, Stephen and Manning, Alan. \"The", 58.1, 159.0, 22),
+                ("Effects of Minimum Wages on Wage", 68.2, 169.1, 22),
+                ("Dispersion and Employment: Evidence from", 68.2, 179.9, 22),
+                ("the U.K. Wage Councils.\" Industrial and", 68.2, 191.0, 22),
+                ("Labor Relations Reuiew, January 1994,", 67.7, 202.0, 22),
+            ]),
+            ("body", vec![
+                ("47(2), pp. 319-29.", 68.2, 212.8, 22),
+                ("McDonald's Corporation. 1991 Annual report.", 58.3, 224.8, 22),
+            ]),
+            ("body", vec![
+                ("Chicago, 1991.", 68.4, 234.7, 22),
+                ("Mortensen, Dale T. \"Equilibrium Wage", 58.6, 312.2, 22),
+                ("Distributions: A Synthesis.\" Center for", 68.6, 322.3, 22),
+                ("Mathematical Studies in Economics and", 68.6, 333.1, 22),
+            ]),
+            ("body", vec![("793", 448.3, 70.3, 22)]),
+            // The second column opens with a continuation: its own lines sit on
+            // one edge, which the first column identifies as a continuation.
+            ("body", vec![
+                ("Management Science Discussion Paper", 68.1, 92.6, 22),
+                ("No. 811, Northwestern University, March", 68.1, 103.6, 22),
+            ]),
+            ("list", vec![("1988.", 68.9, 114.4, 22)]),
+            ("body", vec![("http://www.jstor.org", 58.0, 700.0, 22)]),
+            ("heading", vec![("LINKED CITATIONS", 200.0, 60.0, 23)]),
+            ("body", vec![("Minimum Wages and Employment David Card; Alan B. Krueger The American Economic Review, Vol. 84, No. 4. (Sep., 1994), pp. 772-793.", 58.0, 90.0, 23)]),
+        ]);
+        let result = extract(&built(&paragraphs));
+        assert_eq!(result.entries.len(), 13, "{:#?}", titles(&result));
+        assert_eq!(
+            titles(&result)[8..],
+            [
+                "Employment Effects of Minimum Wages",
+                "The economics of labor, 2nd Ed",
+                "The Effects of Minimum Wages on Wage Dispersion and Employment: Evidence from the U.K. Wage Councils",
+                "Annual report",
+                "Equilibrium Wage Distributions: A Synthesis",
+            ]
+        );
+        assert_eq!(first_authors(&result)[9], "Lester, Richard A.");
+        assert_eq!(result.entries[9].fields.year.value.as_deref(), Some("1964"));
+        for entry in &result.entries {
+            for furniture in ["VOL. 84", "CARD AND KRUEGER", "793", "jstor", "LINKED"] {
+                assert!(!entry.raw_text.contains(furniture), "{}", entry.raw_text);
+            }
+        }
+        let mortensen = &result.entries[12];
+        assert!(mortensen.raw_text.ends_with("March\n1988."));
+        assert_eq!(mortensen.fields.year.value.as_deref(), Some("1988"));
+        assert_eq!(member_pages(&built(&paragraphs), mortensen).len(), 3);
+    }
+
+    /// Card (1990), ILR Review, JSTOR OCR: an author-date list with OCR noise,
+    /// a column break, and dashes standing for repeated authors.
+    fn mariel_references() -> Vec<(&'static str, Vec<PrintedLine<'static>>)> {
+        vec![
+            (
+                "body",
+                vec![("As Card (1989) and Borjas (1987) show.", 60.0, 100.0, 13)],
+            ),
+            ("heading", vec![("REFERENCES", 219.8, 311.1, 14)]),
+            (
+                "body",
+                vec![
+                    (
+                        "Altonji, Joseph, and David Card. 1989. \"The Effects",
+                        47.5,
+                        328.4,
+                        14,
+                    ),
+                    (
+                        "of Immigration on the Labor Market Outcomes of",
+                        55.4,
+                        337.8,
+                        14,
+                    ),
+                    (
+                        "Natives.\" Princeton University Industrial Relations",
+                        55.9,
+                        347.2,
+                        14,
+                    ),
+                ],
+            ),
+            (
+                "body",
+                vec![
+                    (
+                        "Section Working Paper N ~ u n b e r 256, August.",
+                        55.7,
+                        356.5,
+                        14,
+                    ),
+                    (
+                        "Borjas, George. 1987. \"Immigrants, Minorities, and",
+                        47.8,
+                        366.1,
+                        14,
+                    ),
+                    (
+                        "Labor Market Competition.\" Itzdustrial nrid Lnbor",
+                        55.7,
+                        375.5,
+                        14,
+                    ),
+                ],
+            ),
+            (
+                "body",
+                vec![
+                    (
+                        "Relotion;\\ Review, Vol. 40 (April), pp. 382-92.",
+                        55.4,
+                        384.8,
+                        14,
+                    ),
+                    (
+                        "Card, David. 1989. \"The Impact of the Mariel",
+                        47.8,
+                        469.6,
+                        14,
+                    ),
+                    (
+                        "Boatlift on the Miami Labor Market.\" National",
+                        55.7,
+                        479.2,
+                        14,
+                    ),
+                    ("Bureau of Economic Research Working Paper", 55.7, 488.5, 14),
+                ],
+            ),
+            (
+                "body",
+                vec![
+                    ("Number 3069, August.", 55.9, 498.1, 14),
+                    (
+                        "Governor of Florida. 1980. Report of the Goz~ernor's",
+                        47.8,
+                        551.5,
+                        14,
+                    ),
+                    (
+                        "Dnde Cozcnty C~tizen's Cotninittee. Miami.",
+                        55.7,
+                        560.5,
+                        14,
+                    ),
+                    (
+                        "Grossman, Jean. 1982. \"The Substitutability of",
+                        47.8,
+                        604.9,
+                        14,
+                    ),
+                    (
+                        "Nati\\-es and Immigrants in Produc~ion.\" Kez~ieu~",
+                        55.9,
+                        613.8,
+                        14,
+                    ),
+                ],
+            ),
+            ("body", vec![("of", 230.0, 613.8, 14)]),
+            (
+                "body",
+                vec![
+                    (
+                        "Econotnics nnd Stntistio, Voi. 64 (November). pp.",
+                        264.0,
+                        328.4,
+                        14,
+                    ),
+                    ("596-60s.", 264.5, 337.3, 14),
+                    (
+                        "Masud-Piloto, Felix Roberto. 1988. With Open Arrw:",
+                        256.6,
+                        382.0,
+                        14,
+                    ),
+                    (
+                        "Cuban ~Migratiori to the 17tzited States. Totowa, N.J.:",
+                        264.5,
+                        390.8,
+                        14,
+                    ),
+                    (
+                        "Rowman & Littlefield. United States Department of Commerce, Bureau of",
+                        264.7,
+                        399.7,
+                        14,
+                    ),
+                ],
+            ),
+            (
+                "body",
+                vec![(
+                    "the Census. 1971. 1970 Cetiszc~ of Populntion- Washington, D.C.: GPO.",
+                    264.5,
+                    417.5,
+                    14,
+                )],
+            ),
+            ("list", vec![(".", 256.1, 444.8, 14)]),
+            (
+                "list",
+                vec![(
+                    "1983. 2 980 Census of Poplclation - Cliaracteris-",
+                    262.0,
+                    444.8,
+                    14,
+                )],
+            ),
+            (
+                "body",
+                vec![(
+                    "tics of tlie Popzclntiotz. Washington, D.C.: GPO.",
+                    264.2,
+                    453.2,
+                    14,
+                )],
+            ),
+            ("heading", vec![("-.", 256.1, 514.6, 14)]),
+            (
+                "list",
+                vec![(
+                    "1988. Current Popzclntlotz Relorts-Locnl Popzc-",
+                    263.0,
+                    514.6,
+                    14,
+                )],
+            ),
+            (
+                "body",
+                vec![(
+                    "lntiotz E;\\tinintes. Washington, D.C.: GPO, March.",
+                    264.5,
+                    524.8,
+                    14,
+                )],
+            ),
+        ]
+    }
+
+    #[test]
+    fn should_split_ocr_author_date_entries_when_paragraphs_cross_entry_boundaries() {
+        let mut paragraphs = mariel_references();
+        // The OCR moved one wrapped line start into its own paragraph; the
+        // United States entry still begins at the column's outdented edge.
+        paragraphs[7].1[4].1 = 264.7;
+        paragraphs[7].1[4].0 = "Rowman & Littlefield.";
+        paragraphs.insert(
+            8,
+            (
+                "body",
+                vec![(
+                    "United States Department of Commerce, Bureau of",
+                    256.6,
+                    408.6,
+                    14,
+                )],
+            ),
+        );
+        let result = extract(&built(&paragraphs));
+        assert_eq!(
+            first_authors(&result),
+            [
+                "Altonji, Joseph",
+                "Borjas, George",
+                "Card, David",
+                "Governor of Florida",
+                "Grossman, Jean",
+                "Masud-Piloto, Felix Roberto",
+                "United States Department of Commerce",
+                "United States Department of Commerce",
+                "United States Department of Commerce",
+            ]
+        );
+        assert_eq!(
+            titles(&result)[..3],
+            [
+                "The Effects of Immigration on the Labor Market Outcomes of Natives",
+                "Immigrants, Minorities, and Labor Market Competition",
+                "The Impact of the Mariel Boatlift on the Miami Labor Market",
+            ]
+        );
+        assert_eq!(
+            titles(&result)[5],
+            "With Open Arrw: Cuban ~Migratiori to the 17tzited States"
+        );
+        assert_eq!(
+            titles(&result)[7],
+            "2 980 Census of Poplclation - Cliaracteristics of tlie Popzclntiotz"
+        );
+        let years = result
+            .entries
+            .iter()
+            .map(|entry| entry.fields.year.value.as_deref().unwrap_or_default())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            years,
+            [
+                "1989", "1987", "1989", "1980", "1982", "1988", "1971", "1983", "1988"
+            ]
+        );
+        assert!(result.entries[4].raw_text.ends_with("596-60s."));
+        assert_eq!(
+            result.entries[0].fields.authors.value.as_ref().unwrap(),
+            &["Altonji, Joseph", "David Card"]
+        );
+        let cited = result
+            .mentions
+            .iter()
+            .map(|mention| (mention.marker_text.as_str(), mention.entry_ordinal))
+            .collect::<Vec<_>>();
+        assert_eq!(cited, [("Card (1989)", 2), ("Borjas (1987)", 1)]);
+    }
+
+    #[test]
+    fn should_keep_text_boundaries_when_every_line_shares_one_left_edge() {
+        let paragraphs: Vec<(&str, Vec<PrintedLine<'_>>)> = vec![
+            ("heading", vec![("References", 50.0, 40.0, 3)]),
+            (
+                "body",
+                vec![
+                    ("Smith, A. (2020). First study. Journal.", 50.0, 60.0, 3),
+                    ("Second line of the same entry.", 50.0, 70.0, 3),
+                ],
+            ),
+            (
+                "body",
+                vec![("Jones, B. (2021). Second study.", 50.0, 90.0, 3)],
+            ),
+        ];
+        let result = extract(&built(&paragraphs));
+        assert_eq!(titles(&result), ["First study", "Second study"]);
+    }
+
+    #[test]
+    fn should_keep_text_boundaries_when_line_starts_are_ragged() {
+        let paragraphs: Vec<(&str, Vec<PrintedLine<'_>>)> = vec![
+            ("heading", vec![("References", 50.0, 40.0, 3)]),
+            (
+                "body",
+                vec![
+                    ("Smith, A. (2020). First study. Journal.", 50.0, 60.0, 3),
+                    ("of results.", 90.0, 70.0, 3),
+                    ("more text", 130.0, 80.0, 3),
+                    ("and more", 170.0, 90.0, 3),
+                ],
+            ),
+            (
+                "body",
+                vec![("Jones, B. (2021). Second study.", 50.0, 110.0, 3)],
+            ),
+        ];
+        let result = extract(&built(&paragraphs));
+        assert_eq!(titles(&result), ["First study", "Second study"]);
+    }
+
+    #[test]
+    fn should_keep_printed_keys_when_numbered_references_also_hang_their_indent() {
+        let paragraphs: Vec<(&str, Vec<PrintedLine<'_>>)> = vec![
+            (
+                "body",
+                vec![(
+                    "Layer normalization [1] and attention [2] help [3].",
+                    108.0,
+                    100.0,
+                    9,
+                )],
+            ),
+            ("heading", vec![("References", 108.0, 597.3, 10)]),
+            (
+                "body",
+                vec![
+                    (
+                        "[1] Jimmy Lei Ba, Jamie Ryan Kiros, and Geoffrey E Hinton. Layer normalization. arXiv preprint",
+                        113.0,
+                        616.0,
+                        10,
+                    ),
+                    ("arXiv:1607.06450, 2016.", 129.6, 627.0, 10),
+                ],
+            ),
+            (
+                "body",
+                vec![
+                    (
+                        "[2] Dzmitry Bahdanau, Kyunghyun Cho, and Yoshua Bengio. Neural machine translation by jointly",
+                        113.0,
+                        644.8,
+                        10,
+                    ),
+                    (
+                        "learning to align and translate. CoRR, abs/1409.0473, 2014.",
+                        129.6,
+                        655.7,
+                        10,
+                    ),
+                    (
+                        "[3] Denny Britz, Anna Goldie, Minh-Thang Luong, and Quoc V. Le. Massive exploration of neural",
+                        113.0,
+                        673.5,
+                        10,
+                    ),
+                    (
+                        "machine translation architectures. CoRR, abs/1703.03906, 2017.",
+                        129.6,
+                        684.5,
+                        10,
+                    ),
+                ],
+            ),
+        ];
+        let result = extract(&built(&paragraphs));
+        assert_eq!(
+            titles(&result),
+            [
+                "Layer normalization",
+                "Neural machine translation by jointly learning to align and translate",
+                "Massive exploration of neural machine translation architectures",
+            ]
+        );
+        for (at, entry) in result.entries.iter().enumerate() {
+            assert_eq!(entry.fields.printed_key.value, Some((at + 1).to_string()));
+        }
+        assert_eq!(
+            result.entries[0].fields.arxiv_id.value.as_deref(),
+            Some("1607.06450")
+        );
+        assert_each_entry_cited_once(&result);
+    }
+
+    #[test]
+    fn should_skip_unusable_geometry_when_word_rectangles_are_missing_or_not_finite() {
+        let mut index = built(&card_krueger_first_column());
+        for (at, token) in index.tokens.iter_mut().enumerate() {
+            match at % 7 {
+                0 => token.rects.clear(),
+                1 => token.rects[0].x_min = f32::NAN,
+                _ => {}
+            }
+        }
+        let result = extract(&index);
+        assert!(!result.entries.is_empty());
+        assert!(
+            result
+                .entries
+                .iter()
+                .all(|entry| !entry.raw_text.trim().is_empty())
+        );
+    }
+
+    #[test]
+    fn should_find_the_quoted_title_when_initials_hide_the_author_boundary() {
+        let fields = parse_fields(
+            "Katz, Lawrence F. and Krueger, Alan B. \"The Effect of the Minimum Wage on the Fast Food Industry.\" Industrial and Labor Relations Reuiew, October 1992, 46(1), pp. 6-21.",
+            None,
+        );
+        assert_eq!(
+            fields.authors.value.unwrap(),
+            ["Katz, Lawrence F.", "Krueger, Alan B."]
+        );
+        assert_eq!(
+            fields.title.value.as_deref(),
+            Some("The Effect of the Minimum Wage on the Fast Food Industry")
+        );
+        assert_eq!(fields.year.value.as_deref(), Some("1992"));
+        assert_eq!(
+            fields.venue.value.as_deref(),
+            Some("Industrial and Labor Relations Reuiew")
+        );
+    }
+
+    #[test]
+    fn should_keep_title_punctuation_when_a_quoted_title_contains_periods_and_questions() {
+        let fields = parse_fields(
+            "Machin, Stephen and Manning, Alan. \"Do Wages Rise? Evidence from the U.K. Wage Councils.\" Industrial and Labor Relations Reuiew, January 1994, 47(2), pp. 319-29.",
+            None,
+        );
+        assert_eq!(
+            fields.title.value.as_deref(),
+            Some("Do Wages Rise? Evidence from the U.K. Wage Councils")
+        );
+        assert_eq!(
+            fields.authors.value.unwrap(),
+            ["Machin, Stephen", "Manning, Alan"]
+        );
+    }
+
+    #[test]
+    fn should_parse_an_unquoted_title_when_an_economics_entry_names_a_book() {
+        let fields = parse_fields(
+            "Masud-Piloto, Felix Roberto. With Open Arms: Cuban Migration to the United States. Totowa, N.J.: Rowman & Littlefield, 1988.",
+            None,
+        );
+        assert_eq!(
+            fields.authors.value.unwrap(),
+            ["Masud-Piloto, Felix Roberto"]
+        );
+        assert_eq!(
+            fields.title.value.as_deref(),
+            Some("With Open Arms: Cuban Migration to the United States")
+        );
+        assert_eq!(fields.year.value.as_deref(), Some("1988"));
+    }
+
+    #[test]
+    fn should_leave_authors_for_the_previous_entry_when_a_dash_repeats_them() {
+        for raw in [
+            "———. \"Second Paper.\" Journal, 1990.",
+            "——— . 1990. Second Paper. Journal.",
+            ". -\n1990. Second Paper. Journal.",
+            "-. 1990. Second Paper. Journal.",
+        ] {
+            let fields = parse_fields(raw, None);
+            assert_eq!(fields.authors.value, None, "{raw}");
+            assert_eq!(fields.title.value.as_deref(), Some("Second Paper"), "{raw}");
+            assert_eq!(fields.year.value.as_deref(), Some("1990"), "{raw}");
+        }
+    }
+
+    #[test]
+    fn should_join_a_hyphenated_word_when_it_breaks_across_printed_lines() {
+        let fields = parse_fields(
+            "Card, David. \"Do Minimum Wages Reduce Em-\nployment? A Case Study of California, 1987-89.\" Industrial and Labor Relations\nReuiew, October 1992b, 46(1), pp. 38-54.",
+            None,
+        );
+        assert_eq!(
+            fields.title.value.as_deref(),
+            Some("Do Minimum Wages Reduce Employment? A Case Study of California, 1987-89")
+        );
+        assert_eq!(fields.year.value.as_deref(), Some("1992b"));
+        assert_eq!(
+            parse_fields("Smith et al. 2020. Self-\nsupervised work.", None)
+                .authors
+                .value
+                .unwrap(),
+            ["Smith et al."]
+        );
     }
 }
