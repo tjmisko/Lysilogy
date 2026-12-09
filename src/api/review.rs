@@ -407,6 +407,9 @@ mod tests {
     }
 
     #[tokio::test]
+    // One end-to-end walk through save, pin and summary; splitting it would
+    // repeat the fixture setup in each part.
+    #[allow(clippy::too_many_lines)]
     async fn should_pin_the_citation_labels_a_review_graded_and_group_verdicts_by_label_version() {
         let library = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();

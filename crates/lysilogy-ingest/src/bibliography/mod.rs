@@ -1516,6 +1516,8 @@ pub(crate) mod tests {
 
     /// Card and Krueger (1994), AER: references page one, column two, grouped
     /// into paragraphs exactly as the reading index grouped them.
+    // Fixture data: the printed lines are the point, not logic.
+    #[allow(clippy::too_many_lines)]
     fn card_krueger_first_column() -> Vec<(&'static str, Vec<PrintedLine<'static>>)> {
         vec![
             (
@@ -1795,6 +1797,8 @@ pub(crate) mod tests {
 
     /// Card (1990), ILR Review, JSTOR OCR: an author-date list with OCR noise,
     /// a column break, and dashes standing for repeated authors.
+    // Fixture data: the printed lines are the point, not logic.
+    #[allow(clippy::too_many_lines)]
     fn mariel_references() -> Vec<(&'static str, Vec<PrintedLine<'static>>)> {
         vec![
             (

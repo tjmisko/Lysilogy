@@ -483,7 +483,7 @@ fn entry_year(entry: &KeyedEntry) -> Option<String> {
         .or_else(|| year_in(&entry.raw_text))
 }
 
-fn unique(matches: &[usize]) -> Option<std::result::Result<usize, Unresolved>> {
+const fn unique(matches: &[usize]) -> Option<std::result::Result<usize, Unresolved>> {
     match matches {
         [] => None,
         [only] => Some(Ok(*only)),

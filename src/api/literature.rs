@@ -181,10 +181,10 @@ async fn run_job_steps(
         .await
         {
             Ok((run, _)) => {
-                tracing::info!(paper_id = %id, detail = %run.task_detail(), "labelled citation edges after linking")
+                tracing::info!(paper_id = %id, detail = %run.task_detail(), "labelled citation edges after linking");
             }
             Err(error) => {
-                tracing::warn!(paper_id = %id, %error, "could not label citation edges after linking")
+                tracing::warn!(paper_id = %id, %error, "could not label citation edges after linking");
             }
         }
     }
