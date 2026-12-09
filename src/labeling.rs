@@ -87,7 +87,7 @@ impl OpenRouterLabeler {
         Ok(Self {
             client: openrouter::client(LABEL_TIMEOUT)?,
             ledger,
-            model_key: format!("openrouter:{model}"),
+            model_key: openrouter::model_key(&model),
             model,
             providers: settings.providers.clone(),
             budget_usd: settings.label_budget_usd,

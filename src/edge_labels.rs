@@ -507,7 +507,7 @@ fn core_model_of(record: &serde_json::Value) -> Option<&str> {
 #[must_use]
 pub fn core_model_key(provider: AnalysisProvider, model: &str) -> String {
     match provider {
-        AnalysisProvider::OpenRouter => format!("openrouter:{model}"),
+        AnalysisProvider::OpenRouter => crate::analysis::openrouter::model_key(model),
         other => crate::analysis::structured_model_key(other),
     }
 }
