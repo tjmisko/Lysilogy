@@ -70,41 +70,40 @@ impl AppState {
         let document = self
             .reading_index_document(id, false, BuildPriority::Interactive)
             .await?;
-        if let Some(artifact) = load_ready(&self.store.paper_dir(id), id, &document).await {
-            self.object_jobs.remember_ready(id, &document.etag).await;
-            let state = self.object_jobs.state(id).await.unwrap_or(ObjectsState {
-                phase: ObjectsPhase::Ready,
-                message: None,
-                ahead: None,
-            });
-            return Ok(ObjectsResponse { state, artifact });
-        }
+        let ready = load_ready(&self.store.paper_dir(id), id, &document).await;
         let state = self.request_objects(id, priority, &document).await;
-        Ok(ObjectsResponse {
-            state,
-            artifact: ObjectsArtifact::from_reading_index(id, &document),
-        })
+        let artifact = ready.unwrap_or_else(|| ObjectsArtifact::from_reading_index(id, &document));
+        Ok(ObjectsResponse { state, artifact })
     }
 
-    /// Queue the graphics step for `id` against its current index.
+    /// Queue the graphics step for `id` against its current index, unless a
+    /// final result is already on disk. A result cut short by a tool failure
+    /// or the time budget is served meanwhile but retried once per server run.
     async fn request_objects(
         &self,
         id: &PaperId,
         priority: ObjectsPriority,
         document: &IndexDocument,
     ) -> ObjectsState {
-        if load_ready(&self.store.paper_dir(id), id, document)
-            .await
-            .is_some()
-        {
-            self.object_jobs.remember_ready(id, &document.etag).await;
-        }
+        self.remember_final(id, document).await;
         let state = self
             .object_jobs
             .request(id, priority, Some(&document.etag))
             .await;
         self.ensure_object_worker().await;
         state
+    }
+
+    /// Record a final on-disk result so nothing reruns it.
+    async fn remember_final(&self, id: &PaperId, document: &IndexDocument) {
+        if let Some(artifact) = load_ready(&self.store.paper_dir(id), id, document).await
+            && !artifact
+                .graphics
+                .as_ref()
+                .is_some_and(graphics::GraphicsEvidence::retryable)
+        {
+            self.object_jobs.remember_ready(id, &document.etag).await;
+        }
     }
 
     /// In-memory state, falling back once to what is on disk.
@@ -114,10 +113,8 @@ impl AppState {
         }
         let source = self.source_path(id).await?;
         let directory = self.store.paper_dir(id);
-        if let Some(document) = crate::source_index::load_cached(&source, &directory).await?
-            && load_ready(&directory, id, &document).await.is_some()
-        {
-            self.object_jobs.remember_ready(id, &document.etag).await;
+        if let Some(document) = crate::source_index::load_cached(&source, &directory).await? {
+            self.remember_final(id, &document).await;
             if let Some(state) = self.object_jobs.state(id).await {
                 return Ok(state);
             }
@@ -1080,5 +1077,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn should_retry_a_result_cut_short_by_the_time_budget_when_the_paper_is_reopened() {
+        let (_library, _data, state, id) = figure_fixture().await;
+        let app = crate::build_router(state.clone(), None);
+        let directory = state.store.paper_dir(&id);
+        let source = state.source_path(&id).await.unwrap();
+        let document = load_cached(&source, &directory).await.unwrap().unwrap();
+        let mut artifact = graphics_fixture(&id, &document, vec![]);
+        if let Some(evidence) = artifact.graphics.as_mut() {
+            evidence.pages[0].status = "resource_limit".into();
+            // Keep the persisted evidence self-consistent after the edit.
+            evidence.generation = format!(
+                "{:x}",
+                <sha2::Sha256 as sha2::Digest>::digest(evidence.basis_json().unwrap())
+            );
+            artifact.figure_detector_generation =
+                crate::objects::source_detector_generation(&document.etag, &evidence.generation);
+        }
+        tokio::fs::write(
+            directory.join(OBJECTS_FILE),
+            serde_json::to_vec(&artifact).unwrap(),
+        )
+        .await
+        .unwrap();
+        // The partial result is still served...
+        let served = reading_index(&app, &id, None).await;
+        assert_ne!(served.headers()[header::ETAG], document.etag.as_str());
+        // ...but opening the paper queues another run instead of reporting ready.
+        let requested = json_body(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/papers/{id}/objects/derive"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(
+            ["pending", "running"].contains(&requested["phase"].as_str().unwrap()),
+            "{requested}"
+        );
     }
 }
