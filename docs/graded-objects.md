@@ -29,8 +29,31 @@ The graphics step runs in a background queue (`src/api/objects/jobs.rs`):
   `:grade`'s next paper is queued in the background so it is usually ready.
 - Results are cached in `<data>/papers/<id>/objects.json` per reading-index
   generation, PDF hash and tool hash; nothing reruns until one changes.
-- Only opened papers and the next paper to grade are processed. There is no
-  library backfill.
+- By default only opened papers and the next paper to grade are processed.
+
+### Idle backfill (off by default)
+
+Set `"objects": { "idle_backfill": true }` in `lysilogy.config.json` to derive
+graphics for every paper in the library while the server is otherwise idle.
+At roughly 2–50 s of low-priority CPU per paper, a 10k-paper library takes
+about a day. When on, `lysilogy serve`:
+
+- queues one paper at a time at idle priority, only while no other paper is
+  queued or running and no analysis run is active; an opened or grade-queued
+  paper always runs first, and a running backfill paper is never killed except
+  at shutdown;
+- skips papers whose result is current, and papers that already failed this run
+  against the same reading index; a failed paper is tried again after a
+  restart or when its index changes;
+- builds a missing reading index at background priority;
+- remembers settled papers by content hash, so later passes (every 30 minutes)
+  touch disk only for new or changed PDFs;
+- stops when `mutool` is missing, and persists nothing beyond each paper's
+  `objects.json`, so a restart resumes where it left off.
+
+`GET /api/objects/backfill` reports `enabled`, `phase` (`disabled`, `waiting`,
+`running`, `done`, `unavailable`), the `current` paper, and this pass's
+`position`/`total`, `derived`, `current_already` and `failed` counts.
 
 `state.phase` is `idle`, `pending` (with `ahead`), `running`, `ready`, `failed`
 or `unavailable` (no `mutool`). `GET .../objects/status` reports it cheaply.

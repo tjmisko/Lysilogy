@@ -23,7 +23,10 @@ use crate::{
     source_index::{BuildPriority, IndexDocument, graphics},
 };
 
+mod backfill;
 mod jobs;
+pub(super) use backfill::Backfill;
+use backfill::BackfillProgress;
 pub(super) use jobs::ObjectJobs;
 use jobs::{ObjectsPhase, ObjectsPriority, ObjectsState};
 
@@ -41,6 +44,7 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/papers/{id}/objects/grades",
             get(read_grades).put(save_grades),
         )
+        .route("/api/objects/backfill", get(backfill_progress))
         .route("/api/grading/queue", get(grading_queue))
         .route("/api/grading/next", get(grading_next))
         .layer(DefaultBodyLimit::max(MAX_GRADES_BYTES + 4_096))
@@ -362,6 +366,20 @@ async fn paper_objects(
     ))
 }
 
+/// Where the library-wide idle backfill stands; `phase` is `disabled` unless
+/// `objects.idle_backfill` is on.
+async fn backfill_progress(
+    State(state): State<AppState>,
+) -> (
+    [(header::HeaderName, &'static str); 1],
+    Json<BackfillProgress>,
+) {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(state.object_backfill.progress().await),
+    )
+}
+
 async fn objects_status(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -520,6 +538,7 @@ mod tests {
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
+    use super::backfill::BackfillPhase;
     use super::*;
     use crate::{
         domain::TextRect,
@@ -1123,6 +1142,224 @@ mod tests {
         assert!(
             ["pending", "running"].contains(&requested["phase"].as_str().unwrap()),
             "{requested}"
+        );
+    }
+
+    /// Several cached papers with distinct bytes, created before the catalog
+    /// scan so every one is in the library.
+    async fn library_fixture(
+        names: &[&str],
+        config: crate::config::ObjectsConfig,
+    ) -> (tempfile::TempDir, tempfile::TempDir, AppState, Vec<PaperId>) {
+        let library = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        for name in names {
+            tokio::fs::write(library.path().join(name), format!("fixture {name}"))
+                .await
+                .unwrap();
+        }
+        let state = AppState::new(library.path(), data.path())
+            .await
+            .unwrap()
+            .with_objects_config(config);
+        let mut ids = Vec::new();
+        for name in names {
+            let id = PaperId::from_relative_path(std::path::Path::new(name));
+            assert!(state.catalog.read().await.get(&id).is_some(), "{name}");
+            cache_fixture(&library.path().join(name), &state.store.paper_dir(&id)).await;
+            ids.push(id);
+        }
+        (library, data, state, ids)
+    }
+
+    async fn write_ready(state: &AppState, id: &PaperId) -> Vec<u8> {
+        let directory = state.store.paper_dir(id);
+        let source = state.source_path(id).await.unwrap();
+        let document = load_cached(&source, &directory).await.unwrap().unwrap();
+        let bytes = serde_json::to_vec(&graphics_fixture(id, &document, vec![])).unwrap();
+        tokio::fs::write(directory.join(OBJECTS_FILE), &bytes)
+            .await
+            .unwrap();
+        bytes
+    }
+
+    fn enabled() -> crate::config::ObjectsConfig {
+        crate::config::ObjectsConfig {
+            idle_backfill: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn should_not_start_the_backfill_when_the_config_leaves_it_off() {
+        let (_library, _data, state, ids) =
+            library_fixture(&["a.pdf"], crate::config::ObjectsConfig::default()).await;
+        assert!(!state.start_idle_backfill_with(backfill::test_timing()));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!state.object_jobs.busy().await);
+        assert!(state.object_jobs.state(&ids[0]).await.is_none());
+        let app = crate::build_router(state, None);
+        let progress = json_body(
+            app.oneshot(get_request("/api/objects/backfill"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(progress["enabled"], false);
+        assert_eq!(progress["phase"], "disabled");
+    }
+
+    #[tokio::test]
+    async fn should_derive_only_papers_without_a_current_result_when_backfill_runs() {
+        let (_library, _data, state, ids) = library_fixture(&["a.pdf", "b.pdf"], enabled()).await;
+        let (current, missing) = (&ids[0], &ids[1]);
+        let before = write_ready(&state, current).await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            state.backfill_pass(backfill::test_timing()),
+        )
+        .await
+        .unwrap();
+        let progress = state.object_backfill.progress().await;
+        if !graphics::tool_available() {
+            assert_eq!(progress.phase, BackfillPhase::Unavailable);
+            return;
+        }
+        assert_eq!(progress.phase, BackfillPhase::Done, "{progress:?}");
+        assert_eq!(progress.total, 2);
+        assert_eq!(progress.current_already, 1);
+        assert_eq!(progress.derived + progress.failed, 1);
+        let directory = state.store.paper_dir(current);
+        assert_eq!(
+            tokio::fs::read(directory.join(OBJECTS_FILE)).await.unwrap(),
+            before,
+            "the current result was not rederived"
+        );
+        let finished = state.object_jobs.state(missing).await.unwrap();
+        assert!(
+            !matches!(
+                finished.phase,
+                ObjectsPhase::Pending | ObjectsPhase::Running
+            ),
+            "{finished:?}"
+        );
+        // A second pass finds nothing left to do, and does not reread the
+        // settled papers' indexes: without one, an unsettled paper would be
+        // queued for a fresh build.
+        for id in &ids {
+            tokio::fs::remove_file(state.store.paper_dir(id).join("reading-index.json"))
+                .await
+                .unwrap();
+        }
+        state.backfill_pass(backfill::test_timing()).await;
+        let again = state.object_backfill.progress().await;
+        assert_eq!(again.derived, 0, "{again:?}");
+        assert_eq!(again.current_already + again.failed, 2);
+        assert!(!state.object_jobs.busy().await);
+    }
+
+    #[tokio::test]
+    async fn should_wait_for_an_open_paper_when_backfill_would_compete_with_it() {
+        let (_library, _data, state, ids) = library_fixture(&["a.pdf", "b.pdf"], enabled()).await;
+        // Queued without a worker, so it stays pending like a paper the
+        // reader just opened.
+        state
+            .object_jobs
+            .request(&ids[0], ObjectsPriority::Interactive, None)
+            .await;
+        assert!(!state.backfill_idle().await);
+        let pass = {
+            let state = state.clone();
+            tokio::spawn(async move { state.backfill_pass(backfill::test_timing()).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(
+            state.object_jobs.state(&ids[1]).await.is_none(),
+            "nothing is queued behind the open paper"
+        );
+        if graphics::tool_available() {
+            assert_eq!(
+                state.object_backfill.progress().await.phase,
+                BackfillPhase::Waiting
+            );
+        }
+        pass.abort();
+    }
+
+    #[tokio::test]
+    async fn should_pause_backfill_while_an_analysis_run_is_active() {
+        let (_library, _data, state, ids) = library_fixture(&["a.pdf"], enabled()).await;
+        state
+            .jobs
+            .begin(
+                ids[0].clone(),
+                "A".into(),
+                crate::domain::AnalysisProvider::OpenRouter,
+                crate::domain::AnalysisJobKind::Initial,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!state.backfill_idle().await);
+        let pass = {
+            let state = state.clone();
+            tokio::spawn(async move { state.backfill_pass(backfill::test_timing()).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(state.object_jobs.state(&ids[0]).await.is_none());
+        assert!(!state.object_jobs.busy().await);
+        pass.abort();
+    }
+
+    #[tokio::test]
+    async fn should_skip_a_failed_paper_until_its_reading_index_changes() {
+        let (_library, _data, state, ids) = library_fixture(&["a.pdf"], enabled()).await;
+        let id = &ids[0];
+        let directory = state.store.paper_dir(id);
+        let source = state.source_path(id).await.unwrap();
+        let document = load_cached(&source, &directory).await.unwrap().unwrap();
+        state
+            .object_jobs
+            .record_finished(id, ObjectsPhase::Failed, Some(&document.etag))
+            .await;
+        assert_eq!(
+            state.backfill_need(id).await.unwrap(),
+            backfill::Need::Failed
+        );
+        // Rebuilding the reading index gives it a new generation.
+        let path = directory.join("reading-index.json");
+        let mut cache: Value =
+            serde_json::from_slice(&tokio::fs::read(&path).await.unwrap()).unwrap();
+        cache["index"]["text"] = json!("A rebuilt source index.");
+        tokio::fs::write(&path, serde_json::to_vec(&cache).unwrap())
+            .await
+            .unwrap();
+        let rebuilt = load_cached(&source, &directory).await.unwrap().unwrap();
+        assert_ne!(rebuilt.etag, document.etag);
+        assert_eq!(
+            state.backfill_need(id).await.unwrap(),
+            backfill::Need::Derive(Some(rebuilt.etag))
+        );
+    }
+
+    #[tokio::test]
+    async fn should_queue_a_paper_without_an_index_when_backfill_meets_it() {
+        let (_library, _data, state, ids) = library_fixture(&["a.pdf"], enabled()).await;
+        let id = &ids[0];
+        tokio::fs::remove_file(state.store.paper_dir(id).join("reading-index.json"))
+            .await
+            .unwrap();
+        assert_eq!(
+            state.backfill_need(id).await.unwrap(),
+            backfill::Need::Derive(None)
+        );
+        state
+            .object_jobs
+            .record_finished(id, ObjectsPhase::Failed, None)
+            .await;
+        assert_eq!(
+            state.backfill_need(id).await.unwrap(),
+            backfill::Need::Failed,
+            "an index build that failed is not retried in the same run"
         );
     }
 }

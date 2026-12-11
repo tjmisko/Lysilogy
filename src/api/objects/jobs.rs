@@ -3,8 +3,9 @@
 //! One worker drains it, so at most one paper's graphics run at a time (the
 //! graphics module also holds a process-wide permit). Requests from the open
 //! reader jump ahead of background work, the most recent first; background
-//! requests run oldest first. Finished states are remembered per index
-//! generation so nothing reruns until the reading index changes.
+//! requests run oldest first, and idle backfill requests run last. Finished
+//! states are remembered per index generation so nothing reruns until the
+//! reading index changes.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -19,6 +20,9 @@ pub(super) const MAX_PENDING: usize = 256;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObjectsPriority {
+    /// Library backfill while nothing else runs. Never requested by a client.
+    #[serde(skip_deserializing)]
+    Idle,
     #[default]
     Background,
     Interactive,
@@ -78,13 +82,13 @@ impl Entry {
         )
     }
 
-    /// Larger runs first: interactive before background, then the most
-    /// recent interactive request, or the oldest background one.
+    /// Larger runs first: interactive before background before idle, then
+    /// the most recent interactive request, or the oldest of the others.
     fn rank(&self) -> (ObjectsPriority, i128) {
         let time = i128::from(self.requested);
         match self.priority {
             ObjectsPriority::Interactive => (self.priority, time),
-            ObjectsPriority::Background => (self.priority, -time),
+            ObjectsPriority::Background | ObjectsPriority::Idle => (self.priority, -time),
         }
     }
 }
@@ -192,6 +196,32 @@ impl ObjectJobs {
         self.queue.lock().await.state(id)
     }
 
+    /// True while any paper is pending or running, at any priority.
+    pub(super) async fn busy(&self) -> bool {
+        self.queue
+            .lock()
+            .await
+            .entries
+            .values()
+            .any(|entry| matches!(entry.phase, ObjectsPhase::Pending | ObjectsPhase::Running))
+    }
+
+    /// The finished phase recorded for `id` against `generation`, if any.
+    /// `None` for `generation` matches a result recorded without an index,
+    /// such as a reading-index build that failed.
+    pub(super) async fn finished_for(
+        &self,
+        id: &PaperId,
+        generation: Option<&str>,
+    ) -> Option<ObjectsPhase> {
+        let queue = self.queue.lock().await;
+        let phase = queue.entries.get(id).and_then(|entry| {
+            (entry.finished() && entry.generation.as_deref() == generation).then_some(entry.phase)
+        });
+        drop(queue);
+        phase
+    }
+
     /// Record a result found on disk without running anything.
     pub(super) async fn remember_ready(&self, id: &PaperId, generation: &str) {
         let mut queue = self.queue.lock().await;
@@ -241,6 +271,28 @@ impl ObjectJobs {
         let priority = entry.priority;
         drop(queue);
         Some((id, priority))
+    }
+
+    /// Record a finished state directly, as if a run had produced it.
+    #[cfg(test)]
+    pub(in crate::api) async fn record_finished(
+        &self,
+        id: &PaperId,
+        phase: ObjectsPhase,
+        generation: Option<&str>,
+    ) {
+        let mut queue = self.queue.lock().await;
+        let now = queue.tick();
+        queue.entries.insert(
+            id.clone(),
+            Entry {
+                phase,
+                message: None,
+                priority: ObjectsPriority::Idle,
+                requested: now,
+                generation: generation.map(str::to_owned),
+            },
+        );
     }
 
     pub(super) async fn finish(
@@ -390,6 +442,87 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(paper, id("a.pdf"));
+    }
+
+    #[tokio::test]
+    async fn should_run_background_and_open_papers_before_idle_backfill_when_both_are_queued() {
+        let jobs = ObjectJobs::default();
+        jobs.request(&id("backfill.pdf"), ObjectsPriority::Idle, None)
+            .await;
+        jobs.request(&id("grade-next.pdf"), ObjectsPriority::Background, None)
+            .await;
+        let open = jobs
+            .request(&id("open.pdf"), ObjectsPriority::Interactive, None)
+            .await;
+        assert_eq!(open.ahead, Some(0), "idle backfill never counts as ahead");
+        assert_eq!(take(&jobs).await, Some(id("open.pdf")));
+        assert_eq!(take(&jobs).await, Some(id("grade-next.pdf")));
+        assert_eq!(take(&jobs).await, Some(id("backfill.pdf")));
+    }
+
+    #[tokio::test]
+    async fn should_promote_a_backfill_paper_when_the_reader_opens_it() {
+        let jobs = ObjectJobs::default();
+        jobs.request(&id("a.pdf"), ObjectsPriority::Background, None)
+            .await;
+        jobs.request(&id("backfill.pdf"), ObjectsPriority::Idle, None)
+            .await;
+        jobs.request(&id("backfill.pdf"), ObjectsPriority::Interactive, None)
+            .await;
+        assert_eq!(take(&jobs).await, Some(id("backfill.pdf")));
+    }
+
+    #[tokio::test]
+    async fn should_reject_the_idle_priority_when_a_client_asks_for_it() {
+        assert!(serde_json::from_str::<ObjectsPriority>("\"idle\"").is_err());
+        assert_eq!(
+            serde_json::from_str::<ObjectsPriority>("\"background\"").unwrap(),
+            ObjectsPriority::Background
+        );
+    }
+
+    #[tokio::test]
+    async fn should_report_busy_when_any_paper_is_pending_or_running() {
+        let jobs = ObjectJobs::default();
+        assert!(!jobs.busy().await);
+        jobs.request(&id("a.pdf"), ObjectsPriority::Background, Some("g1"))
+            .await;
+        assert!(jobs.busy().await);
+        take(&jobs).await;
+        assert!(jobs.busy().await, "running counts as busy");
+        jobs.finish(&id("a.pdf"), ObjectsPhase::Failed, None, Some("g1".into()))
+            .await;
+        assert!(!jobs.busy().await);
+    }
+
+    #[tokio::test]
+    async fn should_not_retry_a_failed_paper_until_its_index_generation_changes() {
+        let jobs = ObjectJobs::default();
+        let paper = id("a.pdf");
+        jobs.request(&paper, ObjectsPriority::Idle, Some("g1"))
+            .await;
+        take(&jobs).await;
+        jobs.finish(
+            &paper,
+            ObjectsPhase::Failed,
+            Some("boom".into()),
+            Some("g1".into()),
+        )
+        .await;
+        assert_eq!(
+            jobs.finished_for(&paper, Some("g1")).await,
+            Some(ObjectsPhase::Failed)
+        );
+        let again = jobs
+            .request(&paper, ObjectsPriority::Idle, Some("g1"))
+            .await;
+        assert_eq!(again.phase, ObjectsPhase::Failed);
+        assert!(!jobs.busy().await, "same key does not requeue");
+        assert_eq!(jobs.finished_for(&paper, Some("g2")).await, None);
+        let rebuilt = jobs
+            .request(&paper, ObjectsPriority::Idle, Some("g2"))
+            .await;
+        assert_eq!(rebuilt.phase, ObjectsPhase::Pending);
     }
 
     #[tokio::test]
