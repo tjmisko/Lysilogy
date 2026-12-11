@@ -51,6 +51,75 @@ impl ArtifactStore {
         self.recover_running_experiments().await
     }
 
+    /// Serialize identity transactions across scans, store handles, and processes.
+    /// The lock is released when the returned file is dropped.
+    pub(crate) async fn lock_identities(&self) -> Result<std::fs::File> {
+        fs::create_dir_all(&self.root)
+            .await
+            .map_err(|error| Error::io(&self.root, error))?;
+        let path = self.root.join("paper-identity.lock");
+        tokio::task::spawn_blocking(move || {
+            let file: std::fs::File = rustix::fs::open(
+                &path,
+                rustix::fs::OFlags::RDWR
+                    | rustix::fs::OFlags::CREATE
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            )
+            .map_err(|error| Error::io(&path, error.into()))?
+            .into();
+            rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+                .map_err(|error| Error::io(&path, error.into()))?;
+            Ok(file)
+        })
+        .await
+        .map_err(|error| Error::Task(error.to_string()))?
+    }
+
+    pub(crate) async fn load_identities(&self) -> Result<Option<crate::library::IdentityRegistry>> {
+        read_json_if_present(&self.root.join("paper-identity.json")).await
+    }
+
+    /// Canonical identity state is synced before it replaces the previous file.
+    /// No paper artifact is moved, rewritten, or removed by an identity update.
+    pub(crate) async fn save_identities(
+        &self,
+        registry: &crate::library::IdentityRegistry,
+    ) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let path = self.root.join("paper-identity.json");
+        let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temporary = self.root.join(format!(
+            "paper-identity.tmp-{}-{sequence}",
+            std::process::id()
+        ));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .await
+            .map_err(|error| Error::io(&temporary, error))?;
+        let mut json = serde_json::to_vec_pretty(registry)?;
+        json.push(b'\n');
+        file.write_all(&json)
+            .await
+            .map_err(|error| Error::io(&temporary, error))?;
+        file.sync_all()
+            .await
+            .map_err(|error| Error::io(&temporary, error))?;
+        drop(file);
+        fs::rename(&temporary, &path)
+            .await
+            .map_err(|error| Error::io(&path, error))?;
+        fs::File::open(&self.root)
+            .await
+            .map_err(|error| Error::io(&self.root, error))?
+            .sync_all()
+            .await
+            .map_err(|error| Error::io(&self.root, error))
+    }
+
     pub async fn load_reader_tools(
         &self,
         id: &PaperId,
@@ -861,6 +930,8 @@ mod tests {
                 kind: crate::domain::ContextKind::Legacy,
                 text: "A grounded contextual note".to_owned(),
                 source_ids: vec!["review".to_owned()],
+                basis: None,
+                work_ids: Vec::new(),
             }],
             context_sources: vec![ContextSource {
                 excerpt: None,
@@ -875,11 +946,17 @@ mod tests {
                 verified_at,
             }],
             prerequisites: Vec::new(),
+            outline: Vec::new(),
             sections: Vec::new(),
             claims: Vec::new(),
             glossary: Vec::new(),
             caveats: Vec::new(),
             reading_path: Vec::new(),
+            pipeline_version: None,
+            quality_warnings: Vec::new(),
+            context: None,
+            abstract_agreement: None,
+            component_versions: std::collections::BTreeMap::new(),
         };
         store.save_analysis(&id, &analysis).await?;
         assert!(store.load_analysis(&id).await?.is_some());

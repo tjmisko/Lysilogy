@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::spend::{SpendLedger, SpendRecord, completion_cost};
 use crate::{Error, Result};
 
+pub mod anthropic;
 mod stream;
 
 use stream::StreamAccumulator;
@@ -117,6 +118,9 @@ pub enum CostSource {
     Reported,
     /// Estimated from the published deepseek prices; wrong for other models.
     Estimated,
+    /// Priced from the token counts the provider reported and the model's
+    /// published rates (the Anthropic API reports no cost).
+    Priced,
     /// A plan-backed harness; no metered cost.
     Plan,
     /// Replayed from a saved call; nothing was spent this run.
@@ -392,6 +396,9 @@ pub async fn complete_with_progress(
     request: &ChatRequest<'_>,
     progress: Option<&ProgressSink>,
 ) -> Result<Completion> {
+    if anthropic::model_id(request.model).is_some() {
+        return anthropic::complete_with_progress(client, ledger, request, progress).await;
+    }
     let api_key = api_key()?;
     ledger.ensure_available()?;
     let started = Instant::now();
@@ -449,6 +456,17 @@ pub async fn complete_with_progress(
         cost_usd: parsed.cost_usd,
     })?;
     Ok(Completion { parsed, latency })
+}
+
+/// The key that records which model produced a stored output: the model as
+/// named when it routes to the Anthropic API (`anthropic:<id>`), else
+/// `openrouter:<model>`.
+#[must_use]
+pub fn model_key(model: &str) -> String {
+    if anthropic::model_id(model).is_some() {
+        return model.to_owned();
+    }
+    format!("openrouter:{model}")
 }
 
 /// An HTTP client for `OpenRouter` with an overall request timeout.
@@ -719,6 +737,23 @@ mod tests {
         assert!(parse_response(r#"{"choices":[{"message":{"content":null}}]}"#).is_err());
         assert!(parse_response(r#"{"choices":[]}"#).is_err());
         assert!(parse_response("not json").is_err());
+    }
+
+    #[test]
+    fn should_key_an_anthropic_model_by_its_own_name_when_it_skips_openrouter() {
+        assert_eq!(
+            model_key("anthropic:claude-sonnet-5-5"),
+            "anthropic:claude-sonnet-5-5"
+        );
+        assert_eq!(
+            model_key(DEFAULT_MODEL),
+            format!("openrouter:{DEFAULT_MODEL}")
+        );
+        // OpenRouter's own Anthropic models keep the openrouter prefix.
+        assert_eq!(
+            model_key("anthropic/claude-opus-4"),
+            "openrouter:anthropic/claude-opus-4"
+        );
     }
 
     #[test]

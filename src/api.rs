@@ -11,13 +11,17 @@ mod acquisition;
 mod citation_graph;
 mod curation;
 mod expansion;
+mod generation;
+mod history;
 mod labels;
+mod lists;
 mod literature;
 mod neighbors;
 mod notes;
+mod objects;
 mod provenance;
-mod ramps;
 mod reader_tools;
+mod review;
 mod source_index;
 mod vimrc;
 
@@ -74,17 +78,22 @@ const MAX_REMOTE_URL_LENGTH: usize = 4_096;
 #[derive(Clone, Debug)]
 pub struct AppState {
     pub(crate) catalog: Arc<RwLock<LibraryCatalog>>,
+    /// Serializes rescans so a slower scan never publishes over a newer one.
+    catalog_refresh: Arc<Mutex<()>>,
     pub(crate) library_root: Arc<PathBuf>,
     extra_libraries: Arc<RwLock<Vec<ExtraLibrary>>>,
     pub(crate) store: ArtifactStore,
     pub(crate) extractor: PdfExtractor,
-    analysis: AnalysisService,
+    pub(crate) analysis: AnalysisService,
     citation_http: crate::citation_graph::GraphHttp,
     pub(crate) graph: Option<GraphState>,
     pub(crate) literature: crate::literature::LiteratureClient,
     literature_jobs: literature::LiteratureJobs,
     acquisition_jobs: acquisition::AcquisitionJobs,
     expansion_jobs: expansion::ExpansionJobs,
+    pub(crate) generation_jobs: crate::reading_list_planner::jobs::GenerationJobs,
+    /// The model behind list generation; `None` asks `OpenRouter`.
+    pub(crate) planner: Option<Arc<dyn crate::reading_list_planner::ReadingListPlanner>>,
     pub(crate) acquisition_throttle: Arc<lysilogy_ingest::acquire::HostThrottle>,
     pub(crate) acquisition_fetcher: crate::acquisition::SharedFetcher,
     jobs: JobTracker,
@@ -96,6 +105,8 @@ pub struct AppState {
     tools_write: Arc<Mutex<()>>,
     tools_extract: Arc<Mutex<()>>,
     reading_indexes: source_index::IndexJobs,
+    object_jobs: objects::ObjectJobs,
+    object_backfill: objects::Backfill,
     frontend_root: Option<Arc<PathBuf>>,
     /// The model pass that fills missing authors and years whenever local
     /// evidence runs. `None` skips it.
@@ -197,6 +208,7 @@ impl AppState {
         let jobs = JobTracker::load(store.clone()).await?;
         Ok(Self {
             catalog: Arc::new(RwLock::new(catalog)),
+            catalog_refresh: Arc::new(Mutex::new(())),
             library_root: Arc::new(library_root),
             extra_libraries: Arc::new(RwLock::new(extra_libraries)),
             store,
@@ -212,16 +224,35 @@ impl AppState {
             tools_write: Arc::new(Mutex::new(())),
             tools_extract: Arc::new(Mutex::new(())),
             reading_indexes: source_index::IndexJobs::default(),
+            object_jobs: objects::ObjectJobs::default(),
+            object_backfill: objects::Backfill::new(false),
             graph: None,
             literature: crate::literature::LiteratureClient::from_environment()?,
             literature_jobs: literature::LiteratureJobs::default(),
             acquisition_jobs: acquisition::AcquisitionJobs::default(),
             expansion_jobs: expansion::ExpansionJobs::default(),
+            generation_jobs: crate::reading_list_planner::jobs::GenerationJobs::default(),
+            planner: None,
             acquisition_throttle: Arc::new(lysilogy_ingest::acquire::HostThrottle::polite()),
             acquisition_fetcher: crate::acquisition::SharedFetcher::default(),
             frontend_root: None,
             field_extractor: None,
         })
+    }
+
+    /// Run the model reader with these model, provider and budget settings.
+    #[must_use]
+    pub fn with_analysis_config(mut self, settings: crate::config::AnalysisConfig) -> Self {
+        self.analysis = self.analysis.with_settings(settings);
+        self
+    }
+
+    /// Paper-object settings: whether the library-wide idle backfill may run.
+    /// It starts only when [`AppState::start_idle_backfill`] is called.
+    #[must_use]
+    pub fn with_objects_config(mut self, settings: crate::config::ObjectsConfig) -> Self {
+        self.object_backfill = objects::Backfill::new(settings.idle_backfill);
+        self
     }
 
     /// Replace the `OpenAlex` client used by the literature flow (for tests).
@@ -307,32 +338,45 @@ impl AppState {
         Ok(self)
     }
 
+    // Both guards are read across the whole summary, so tightening them would split it.
+    #[allow(clippy::significant_drop_tightening)]
     pub async fn library(&self) -> LibraryResponse {
         let catalog = self.catalog.read().await;
-        let extras = self.extra_libraries.read().await;
         let papers = catalog.overviews();
+        let root_name = directory_name(catalog.root());
+        let root_path = catalog.root().display().to_string();
+        drop(catalog);
+        let extras = self.extra_libraries.read().await.clone();
+        // A paper with copies in several folders counts once in each of them.
+        let in_extra = |path: &str, prefix: &str| {
+            path.strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
         let count_in = |prefix: &str| {
             papers
                 .iter()
-                .filter(|paper| {
-                    paper
-                        .relative_path
-                        .strip_prefix(prefix)
-                        .is_some_and(|rest| rest.starts_with('/'))
-                })
+                .filter(|paper| paper_paths(paper).iter().any(|path| in_extra(path, prefix)))
                 .count()
         };
         let extra_papers = extras
             .iter()
             .map(|extra| count_in(&extra.id))
             .collect::<Vec<_>>();
+        let primary_papers = papers
+            .iter()
+            .filter(|paper| {
+                paper_paths(paper)
+                    .iter()
+                    .any(|path| !extras.iter().any(|extra| in_extra(path, &extra.id)))
+            })
+            .count();
         let mut directories = vec![LibraryDirectory {
             id: "primary".to_owned(),
-            name: directory_name(catalog.root()),
-            path: catalog.root().display().to_string(),
+            name: root_name.clone(),
+            path: root_path,
             primary: true,
             available: true,
-            papers: papers.len() - extra_papers.iter().sum::<usize>(),
+            papers: primary_papers,
         }];
         directories.extend(extras.iter().zip(extra_papers).map(|(extra, count)| {
             LibraryDirectory {
@@ -345,13 +389,23 @@ impl AppState {
             }
         }));
         LibraryResponse {
-            name: directory_name(catalog.root()),
+            name: root_name,
             papers,
             directories,
         }
     }
 
+    /// The paper at a library-relative path, including duplicate copies.
+    pub async fn paper_id_for_path(&self, relative_path: &str) -> Option<PaperId> {
+        self.catalog
+            .read()
+            .await
+            .id_for_path(relative_path)
+            .cloned()
+    }
+
     pub async fn refresh(&self) -> Result<LibraryResponse> {
+        let _refresh_guard = self.catalog_refresh.lock().await;
         let extras = self.extra_libraries.read().await.clone();
         let replacement =
             LibraryCatalog::scan_all(self.library_root.as_ref(), &extras, &self.store).await?;
@@ -469,16 +523,10 @@ impl AppState {
             remove_temporary_import(&temporary_path).await;
             return Err(Error::io(&final_path, error));
         }
-        let id = PaperId::from_relative_path(Path::new(&filename));
         let library = self.refresh().await?;
-        let paper = library
-            .papers
-            .iter()
-            .find(|paper| paper.id == id)
-            .cloned()
-            .ok_or_else(|| {
-                Error::Task("uploaded PDF was not discovered after rescan".to_owned())
-            })?;
+        let paper = discovered_paper(&library, &filename).ok_or_else(|| {
+            Error::Task("uploaded PDF was not discovered after rescan".to_owned())
+        })?;
         Ok(UploadPdfResponse { paper, library })
     }
 
@@ -503,23 +551,19 @@ impl AppState {
             return Err(Error::io(&final_path, error));
         }
 
-        let id = PaperId::from_relative_path(Path::new(&filename));
         let source = RemotePdfSource {
             original_url: original.to_string(),
             final_url: final_url.to_string(),
             imported_at: Utc::now(),
             byte_length,
         };
-        self.store.save_remote_source(&id, &source).await?;
+        // The identity is known only after the rescan: the path may once have
+        // held another PDF, or these bytes may already be in the library.
         let library = self.refresh().await?;
-        let paper = library
-            .papers
-            .iter()
-            .find(|paper| paper.id == id)
-            .cloned()
-            .ok_or_else(|| {
-                Error::Task("imported PDF was not discovered after rescan".to_owned())
-            })?;
+        let paper = discovered_paper(&library, &filename).ok_or_else(|| {
+            Error::Task("imported PDF was not discovered after rescan".to_owned())
+        })?;
+        self.store.save_remote_source(&paper.id, &source).await?;
         Ok(ImportPdfResponse {
             paper,
             library,
@@ -615,6 +659,89 @@ impl AppState {
         self.paper(id).await
     }
 
+    /// The analysis job's `labels` and `context-labels` tasks: label the
+    /// paper's citation edges, then rewrite the context node when labels
+    /// changed. Their failures are recorded on the tasks; only job tracking
+    /// errors are returned.
+    async fn label_after_analysis(&self, id: &PaperId, provider: AnalysisProvider) -> Result<()> {
+        self.jobs
+            .transition(id, ProcessingStage::Analysis, "labels")
+            .await?;
+        let labels = Box::pin(self.label_paper_edges(
+            id,
+            provider,
+            crate::edge_labels::EdgeLabelRequest::default(),
+        ))
+        .await;
+        self.jobs
+            .task_finished(
+                id,
+                "labels",
+                labels.status.task_status(),
+                labels.task_detail(),
+            )
+            .await?;
+        // The context node was written before the labels existed; rewrite
+        // it when labels changed, so "why this paper matters" carries them.
+        let (status, detail) = if labels.wrote_labels() && provider != AnalysisProvider::Heuristic {
+            self.jobs
+                .transition(id, ProcessingStage::Analysis, "context-labels")
+                .await?;
+            match Box::pin(self.rewrite_context(id, provider, "context-labels")).await {
+                Ok(()) => (
+                    crate::domain::AnalysisTaskStatus::Completed,
+                    "Rewrote the context with the new citation labels".to_owned(),
+                ),
+                Err(error) => {
+                    tracing::warn!(paper_id = %id, %error, "could not rewrite the context after labelling");
+                    (
+                        crate::domain::AnalysisTaskStatus::Failed,
+                        format!("Failed: {error}; refresh the context to retry"),
+                    )
+                }
+            }
+        } else {
+            (
+                crate::domain::AnalysisTaskStatus::Completed,
+                "Not needed: no citation label was written".to_owned(),
+            )
+        };
+        self.jobs
+            .task_finished(id, "context-labels", status, detail)
+            .await
+    }
+
+    /// Rewrite the context node of a saved analysis in place, inside a job
+    /// that already holds the paper (the analysis job after labelling).
+    async fn rewrite_context(
+        &self,
+        id: &PaperId,
+        provider: AnalysisProvider,
+        task: &str,
+    ) -> Result<()> {
+        let mut analysis = self.store.load_analysis(id).await?.ok_or_else(|| {
+            Error::InvalidRequest("Analyze this paper before refreshing it".to_owned())
+        })?;
+        let pdf = self.source_path(id).await?;
+        let dossier = self.neighbour_dossier(id).await;
+        let (progress, forwarder) = self.jobs.progress_reporter(id, task);
+        let refreshed = self
+            .analysis
+            .refresh_context(
+                provider,
+                &analysis,
+                &pdf,
+                &self.store.paper_dir(id),
+                dossier,
+                Some(progress),
+            )
+            .await;
+        forwarder.stop().await;
+        crate::analysis::apply_context(&mut analysis, refreshed?);
+        let _guard = self.highlight_write.lock().await;
+        self.store.save_analysis_projection(id, &analysis).await
+    }
+
     #[allow(clippy::too_many_lines)] // Keep reservation, component work, and status restoration together.
     pub async fn refresh_component(
         &self,
@@ -672,6 +799,7 @@ impl AppState {
                         Error::InvalidRequest("Analyze this paper before refreshing it".to_owned())
                     })?;
                     let pdf = self.source_path(id).await?;
+                    let dossier = self.neighbour_dossier(id).await;
                     let (progress, forwarder) = self.jobs.progress_reporter(id, task);
                     let refreshed = self
                         .analysis
@@ -680,30 +808,35 @@ impl AppState {
                             &paper,
                             &pdf,
                             &self.store.paper_dir(id),
+                            dossier,
                             Some(progress),
                         )
                         .await;
                     forwarder.stop().await;
                     let refreshed = refreshed?;
-                    match component {
-                        AnalysisComponent::Structure => {
-                            analysis.sections.clone_from(&refreshed.analysis.sections);
-                            analysis.generated_at = refreshed.analysis.generated_at;
-                        }
-                        AnalysisComponent::Abstract => {
-                            analysis
-                                .author_abstract
-                                .clone_from(&refreshed.analysis.author_abstract);
-                            analysis.abstract_extraction = refreshed.analysis.abstract_extraction;
-                        }
-                        AnalysisComponent::Context => unreachable!(),
-                    }
+                    crate::analysis::apply_component(analysis, component, refreshed);
                 }
                 AnalysisComponent::Context => {
-                    return Err(Error::InvalidRequest(
-                        "Context research is disabled until its node is rebuilt without web"
-                            .to_owned(),
-                    ));
+                    let analysis = analysis.as_mut().ok_or_else(|| {
+                        Error::InvalidRequest("Analyze this paper before refreshing it".to_owned())
+                    })?;
+                    let pdf = self.source_path(id).await?;
+                    let dossier = self.neighbour_dossier(id).await;
+                    let (progress, forwarder) = self.jobs.progress_reporter(id, task);
+                    let refreshed = self
+                        .analysis
+                        .refresh_context(
+                            provider,
+                            analysis,
+                            &pdf,
+                            &self.store.paper_dir(id),
+                            dossier,
+                            Some(progress),
+                        )
+                        .await;
+                    forwarder.stop().await;
+                    let refreshed = refreshed?;
+                    crate::analysis::apply_context(analysis, refreshed);
                 }
             }
             self.jobs.task_completed(id, task).await?;
@@ -870,6 +1003,11 @@ impl AppState {
             .task_completed(id, "persist")
             .await
             .map_err(|error| (ProcessingStage::Persistence, error))?;
+        // Label why the paper cites each work. The analysis is saved; this
+        // step records its own failure on the task and never fails the job.
+        Box::pin(self.label_after_analysis(id, provider))
+            .await
+            .map_err(|error| (ProcessingStage::Persistence, error))?;
         self.jobs
             .complete(id, outcome.session.is_some())
             .await
@@ -905,12 +1043,14 @@ impl AppState {
             }
             AnalysisProvider::Codex | AnalysisProvider::Claude | AnalysisProvider::OpenRouter => {
                 let pdf = self.source_path(id).await?;
+                let dossier = self.neighbour_dossier(id).await;
                 self.analysis
                     .analyze_core_artifacts(
                         provider,
                         paper,
                         &pdf,
                         &self.store.paper_dir(id),
+                        dossier,
                         Some(progress),
                     )
                     .await
@@ -922,19 +1062,16 @@ impl AppState {
         &self,
         id: &PaperId,
     ) -> std::result::Result<crate::domain::ExtractedPaper, (ProcessingStage, Error)> {
-        let (source_path, fallback_metadata) = {
-            let catalog = self.catalog.read().await;
-            let entry = catalog.get(id).ok_or_else(|| {
-                (
-                    ProcessingStage::Discovery,
-                    Error::PaperNotFound(id.to_string()),
-                )
-            })?;
-            let source_path = entry.source_path.clone();
-            let metadata = entry.overview.metadata.clone();
-            drop(catalog);
-            (source_path, metadata)
-        };
+        let entry = self.catalog.read().await.get(id).cloned().ok_or_else(|| {
+            (
+                ProcessingStage::Discovery,
+                Error::PaperNotFound(id.to_string()),
+            )
+        })?;
+        let verified_source = entry
+            .verify_source()
+            .await
+            .map_err(|error| (ProcessingStage::Discovery, error))?;
 
         match self.store.load_extraction(id).await {
             Ok(Some(paper)) => return Ok(paper),
@@ -945,7 +1082,11 @@ impl AppState {
         self.set_status(id, ProcessingStatus::Extracting).await;
         let paper = self
             .extractor
-            .extract(&source_path, &fallback_metadata)
+            .extract(&entry.source_path, &entry.overview.metadata)
+            .await
+            .map_err(|error| (ProcessingStage::Extraction, error))?;
+        verified_source
+            .verify_unchanged()
             .await
             .map_err(|error| (ProcessingStage::Extraction, error))?;
         self.store
@@ -979,12 +1120,15 @@ impl AppState {
     }
 
     async fn source_path(&self, id: &PaperId) -> Result<PathBuf> {
-        self.catalog
+        let entry = self
+            .catalog
             .read()
             .await
             .get(id)
-            .map(|entry| entry.source_path.clone())
-            .ok_or_else(|| Error::PaperNotFound(id.to_string()))
+            .cloned()
+            .ok_or_else(|| Error::PaperNotFound(id.to_string()))?;
+        entry.verify_source().await?;
+        Ok(entry.source_path)
     }
 
     pub async fn markdown(&self, id: &PaperId) -> Result<String> {
@@ -1952,6 +2096,29 @@ fn remote_pdf_filename(url: &Url) -> String {
     sanitize_import_filename(&candidate)
 }
 
+/// The paper's current paths: the copy that is read, then its duplicates.
+fn paper_paths(paper: &PaperOverview) -> Vec<&str> {
+    std::iter::once(paper.relative_path.as_str())
+        .chain(paper.duplicate_paths.iter().map(String::as_str))
+        .collect()
+}
+
+/// The paper a just-written library file became: its own entry, or the paper
+/// it duplicates byte for byte.
+fn discovered_paper(library: &LibraryResponse, relative_path: &str) -> Option<PaperOverview> {
+    library
+        .papers
+        .iter()
+        .find(|paper| {
+            paper.relative_path == relative_path
+                || paper
+                    .duplicate_paths
+                    .iter()
+                    .any(|path| path == relative_path)
+        })
+        .cloned()
+}
+
 fn sanitize_import_filename(value: &str) -> String {
     let mut sanitized = value
         .chars()
@@ -2038,13 +2205,17 @@ pub fn build_router(mut state: AppState, frontend_directory: Option<&Path>) -> R
         .merge(literature::routes())
         .merge(acquisition::routes())
         .merge(expansion::routes())
-        .merge(ramps::routes())
+        .merge(lists::routes())
+        .merge(generation::routes())
+        .merge(history::history_routes())
         .merge(provenance::routes())
         .merge(curation::routes())
         .merge(labels::routes())
         .merge(source_index::routes())
+        .merge(objects::routes())
         .merge(notes::routes())
         .merge(vimrc::routes())
+        .merge(review::routes())
         .route("/api/health", get(health))
         .route("/api/library", get(library))
         .route("/api/library/scan", post(scan_library))
@@ -2789,13 +2960,19 @@ mod tests {
         std::fs::write(directory.join(name), FIXTURE_PDF).map_err(|error| Error::io(name, error))
     }
 
+    /// A PDF whose bytes differ from every other fixture with a different `marker`.
+    fn write_distinct_pdf(directory: &Path, name: &str, marker: &str) -> Result<()> {
+        std::fs::write(directory.join(name), format!("%PDF-1.7\n{marker}\n%%EOF\n"))
+            .map_err(|error| Error::io(name, error))
+    }
+
     #[tokio::test]
     async fn lists_papers_from_every_added_directory_under_distinct_ids() -> Result<()> {
         let primary = tempdir().map_err(|error| Error::io("primary", error))?;
         let extra = tempdir().map_err(|error| Error::io("extra", error))?;
         let data = tempdir().map_err(|error| Error::io("data", error))?;
-        write_pdf(primary.path(), "same.pdf")?;
-        write_pdf(extra.path(), "same.pdf")?;
+        write_distinct_pdf(primary.path(), "same.pdf", "primary")?;
+        write_distinct_pdf(extra.path(), "same.pdf", "extra")?;
         let state = AppState::new(primary.path(), data.path()).await?;
         let library = state
             .add_library_directory(&extra.path().display().to_string())
@@ -2902,6 +3079,169 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn should_save_import_provenance_to_new_identity_when_an_old_path_is_reused() {
+        let library = tempdir().unwrap();
+        let data = tempdir().unwrap();
+        tokio::fs::write(library.path().join("Paper.pdf"), b"old PDF bytes")
+            .await
+            .unwrap();
+        let state = AppState::new(library.path(), data.path()).await.unwrap();
+        let old = state.library().await.papers[0].id.clone();
+        let old_source = RemotePdfSource {
+            original_url: "https://example.com/old.pdf".into(),
+            final_url: "https://example.com/old.pdf".into(),
+            imported_at: Utc::now(),
+            byte_length: 13,
+        };
+        state
+            .store
+            .save_remote_source(&old, &old_source)
+            .await
+            .unwrap();
+        let old_origin = tokio::fs::read(state.store.paper_dir(&old).join("origin.json"))
+            .await
+            .unwrap();
+        tokio::fs::rename(
+            library.path().join("Paper.pdf"),
+            library.path().join("Moved.pdf"),
+        )
+        .await
+        .unwrap();
+        state.refresh().await.unwrap();
+        let temporary = library.path().join(".import.tmp");
+        let bytes = b"%PDF-1.7\nnew fixture\n%%EOF\n";
+        tokio::fs::write(&temporary, bytes).await.unwrap();
+        let url = Url::parse("https://example.com/Paper.pdf").unwrap();
+        let imported = state
+            .finish_remote_import(&url, &url, u64::try_from(bytes.len()).unwrap(), &temporary)
+            .await
+            .unwrap();
+        assert_ne!(imported.paper.id, old);
+        assert!(
+            state
+                .store
+                .paper_dir(&imported.paper.id)
+                .join("origin.json")
+                .is_file()
+        );
+        assert_eq!(
+            tokio::fs::read(state.store.paper_dir(&old).join("origin.json"))
+                .await
+                .unwrap(),
+            old_origin
+        );
+    }
+
+    #[tokio::test]
+    async fn should_open_the_existing_paper_when_an_upload_duplicates_it() -> Result<()> {
+        let library = tempdir().map_err(|error| Error::io("library", error))?;
+        let data = tempdir().map_err(|error| Error::io("data", error))?;
+        write_pdf(library.path(), "Existing.pdf")?;
+        let state = AppState::new(library.path(), data.path()).await?;
+        let existing = state.library().await.papers[0].id.clone();
+        let uploaded = state.upload_pdf("Again.pdf", FIXTURE_PDF).await?;
+        assert_eq!(uploaded.paper.id, existing);
+        assert_eq!(uploaded.paper.duplicate_paths, ["Again.pdf"]);
+        assert_eq!(uploaded.library.papers.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn should_count_a_duplicated_paper_in_each_folder_holding_a_copy() -> Result<()> {
+        let primary = tempdir().map_err(|error| Error::io("primary", error))?;
+        let extra = tempdir().map_err(|error| Error::io("extra", error))?;
+        let data = tempdir().map_err(|error| Error::io("data", error))?;
+        write_pdf(primary.path(), "paper.pdf")?;
+        write_pdf(extra.path(), "copy.pdf")?;
+        write_distinct_pdf(extra.path(), "only-here.pdf", "extra only")?;
+        let state = AppState::new(primary.path(), data.path()).await?;
+        let library = state
+            .add_library_directory(&extra.path().display().to_string())
+            .await?;
+        assert_eq!(library.papers.len(), 2);
+        let counts = library
+            .directories
+            .iter()
+            .map(|directory| directory.papers)
+            .collect::<Vec<_>>();
+        assert_eq!(counts, [1, 2]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn should_retry_under_same_identity_when_pdf_moves_during_active_extraction() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let library = tempdir().unwrap();
+        let data = tempdir().unwrap();
+        let commands = tempdir().unwrap();
+        let executable = commands.path().join("extract-fixture");
+        tokio::fs::write(&executable, r#"#!/bin/sh
+directory=${0%/*}
+case "$1" in
+  -raw)
+    : > "$directory/started"
+    count=0
+    while [ ! -f "$directory/release" ] && [ "$count" -lt 300 ]; do
+      sleep 0.01
+      count=$((count + 1))
+    done
+    [ -f "$directory/release" ] || exit 1
+    printf '%s\n' 'Original extracted fixture.'
+    ;;
+  -bbox-layout)
+    printf '%s\n' '<doc><page width="612" height="792"><word xMin="50" yMin="50" xMax="100" yMax="65">Fixture</word></page></doc>'
+    ;;
+  *) printf '%s\n' 'Title: Fixture' ;;
+esac
+"#).await.unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        tokio::fs::write(library.path().join("old.pdf"), b"original fixture bytes")
+            .await
+            .unwrap();
+        let state = AppState::with_services(
+            library.path(),
+            data.path(),
+            PdfExtractor::with_programs(&executable, &executable),
+            AnalysisService::default(),
+        )
+        .await
+        .unwrap();
+        let id = state.library().await.papers[0].id.clone();
+        let worker_state = state.clone();
+        let worker_id = id.clone();
+        let worker = tokio::spawn(async move { worker_state.load_or_extract(&worker_id).await });
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !commands.path().join("started").is_file() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::fs::rename(
+            library.path().join("old.pdf"),
+            library.path().join("new.pdf"),
+        )
+        .await
+        .unwrap();
+        let refreshed = state.refresh().await.unwrap();
+        assert_eq!(refreshed.papers[0].id, id);
+        assert!(matches!(
+            refreshed.papers[0].status,
+            ProcessingStatus::Extracting
+        ));
+        tokio::fs::write(commands.path().join("release"), b"resume")
+            .await
+            .unwrap();
+        // The extraction read the old path; it is discarded, not saved.
+        assert!(worker.await.unwrap().is_err());
+        assert!(state.store.load_extraction(&id).await.unwrap().is_none());
+        assert!(state.load_or_extract(&id).await.is_ok());
+        assert!(state.store.load_extraction(&id).await.unwrap().is_some());
+        assert_eq!(state.library().await.papers[0].id, id);
+    }
+
+    #[tokio::test]
     async fn keeps_both_files_when_an_uploaded_name_already_exists() -> Result<()> {
         let library = tempdir().map_err(|error| Error::io("library", error))?;
         let data = tempdir().map_err(|error| Error::io("data", error))?;
@@ -2917,7 +3257,11 @@ mod tests {
         );
         assert!(library.path().join("a_b.pdf").exists());
         assert!(library.path().join("a_b (2).pdf").exists());
-        assert_eq!(state.library().await.papers.len(), 2);
+        // Identical bytes are one paper; the second file is listed as its copy.
+        let papers = state.library().await.papers;
+        assert_eq!(papers.len(), 1);
+        assert_eq!(papers[0].relative_path, "a_b.pdf");
+        assert_eq!(papers[0].duplicate_paths, ["a_b (2).pdf"]);
         Ok(())
     }
 

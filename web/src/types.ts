@@ -26,6 +26,10 @@ export type PaperOverview = {
   id: string;
   metadata: PaperMetadata;
   relative_path: string;
+  /** SHA-256 of the PDF bytes. */
+  content_hash?: string;
+  /** Other paths holding byte-identical copies; the paper is listed once. */
+  duplicate_paths?: string[];
   status: ProcessingStatus;
   analyzed_at: string | null;
   one_line_summary: string | null;
@@ -61,7 +65,7 @@ export type ImportPdfResponse = {
   source: RemotePdfSource;
 };
 
-export type AnalysisTaskStatus = "pending" | "active" | "completed" | "failed";
+export type AnalysisTaskStatus = "pending" | "active" | "completed" | "warning" | "failed";
 
 export type AnalysisTask = {
   id: string;
@@ -152,6 +156,53 @@ export type KeyQuote = {
   validation?: CitationStatus;
 };
 
+/** Which part of the paper a printed heading belongs to. */
+export type OutlineRole = "front_matter" | "main" | "back_matter" | "references" | "appendix" | "other";
+
+/** One printed heading of the paper, as the outline view shows it. */
+export type OutlineEntry = {
+  /** The printed number or letter, such as "2.1", "IV." or "A.". */
+  number?: string | null;
+  /** The heading text as printed, without its number. */
+  title: string;
+  /** 1 for a top-level heading, 2 for a subsection, and so on. */
+  level: number;
+  page: number;
+  role?: OutlineRole;
+  anchor?: TextAnchor | null;
+};
+
+export type QualityWarningKind =
+  | "sections_missing"
+  | "sections_sparse"
+  | "sections_low_coverage"
+  | "references_missing"
+  | "abstract_missing"
+  | "title_implausible"
+  | "authors_missing"
+  | "outline_missing"
+  | "outline_sparse"
+  | "outline_entries_dropped"
+  | "sections_grouping_repaired"
+  | "sections_grouping_invalid"
+  | "sections_mirror_outline"
+  | "verification_skipped"
+  | "verification_failed"
+  | "abstract_disagreement"
+  | "context_claims_downgraded"
+  | "context_missing"
+  | "call_failed"
+  | "call_skipped"
+  | "other";
+
+/** One deterministic sanity check the model output failed. */
+export type QualityWarning = {
+  kind: QualityWarningKind;
+  field: string;
+  message: string;
+};
+
+/** A logical reading unit; when the paper has an outline it groups a run of outline entries. */
 export type PaperSection = {
   id: string;
   title: string;
@@ -160,6 +211,10 @@ export type PaperSection = {
   pages: PageSpan;
   summary: string;
   digest: string;
+  /** The question this unit answers for the reader. */
+  question?: string | null;
+  /** Indices into `PaperAnalysis.outline` of the headings this unit groups. */
+  outline_entries?: number[];
   source_span?: { start: TextAnchor; end: TextAnchor } | null;
   key_quotes: KeyQuote[];
   related_terms: string[];
@@ -186,6 +241,125 @@ export type ContextNote = {
   kind?: "before" | "after" | "legacy";
   text: string;
   source_ids: string[];
+  /** Set on notes written by the context node; absent on web-researched notes. */
+  basis?: ContextBasis;
+  /** Neighbour-dossier work ids supporting a `dossier` note. */
+  work_ids?: string[];
+};
+
+/**
+ * Where a context claim comes from: the paper (with an admitted verbatim quote),
+ * a neighbour-dossier record, or the model's unverified background knowledge.
+ */
+export type ContextBasis = "paper" | "dossier" | "background";
+
+/** Why a claim asked for as `paper` or `dossier` is shown as `background`. */
+export type ContextDowngrade = "quote_not_found" | "unknown_work" | "other";
+
+export type ContextClaim = {
+  text: string;
+  basis: ContextBasis;
+  /** Admitted quotes, for a `paper` claim. */
+  evidence: { quote: string; page: number }[];
+  /** Citation-graph work ids, for a `dossier` claim (kept as pointers on others). */
+  work_ids: string[];
+  downgraded?: ContextDowngrade | null;
+};
+
+export type NeighbourRelation =
+  | "predecessor"
+  | "successor"
+  | "critique"
+  | "replication"
+  | "survey"
+  | "parallel"
+  | "other";
+
+/** A neighbouring work worth reading next to the paper. */
+export type ReadAlongside = {
+  /** Citation-graph work id when the work is in the dossier: open or acquire it. */
+  work_id: string | null;
+  title: string;
+  authors: string | null;
+  year: number | null;
+  relation: NeighbourRelation;
+  why: string;
+  basis: ContextBasis;
+  /** The library paper holding this work, when Lysilogy has it. */
+  local_paper_id: string | null;
+};
+
+export type ContextCounts = {
+  dossier_works: number;
+  paper_claims: number;
+  dossier_claims: number;
+  background_claims: number;
+  downgraded_quote_not_found: number;
+  downgraded_unknown_work: number;
+  unknown_work_ids: number;
+  dropped_read_alongside: number;
+  /** Claims dropped because their text was empty. */
+  dropped_empty_claims?: number;
+};
+
+/** Why the paper matters: the first view's context, written by the context node. */
+export type PaperContext = {
+  lead: ContextClaim[];
+  before: ContextClaim[];
+  contribution: ContextClaim[];
+  after: ContextClaim[];
+  read_alongside: ReadAlongside[];
+  /** What the model said it does not know about the reception. */
+  reception_note: string | null;
+  counts: ContextCounts;
+  /** The neighbour dossier the context node read; absent on older contexts. */
+  dossier?: ContextDossier | null;
+};
+
+/** Whether the neighbour dossier could be assembled for the context node. */
+export type DossierStatus = "ok" | "not_linked" | "no_graph" | "error" | "other";
+
+/** The dossier the context node read, in compact form. */
+export type ContextDossier = {
+  status: DossierStatus;
+  works: DossierWorkSummary[];
+};
+
+export type DossierWorkSummary = {
+  id: string;
+  title: string | null;
+  year: number | null;
+  first_author: string | null;
+  /** True for a later work citing the paper, false for one it cites. */
+  citing: boolean;
+  local_paper_id: string | null;
+  /** The citation label on the edge, as the context node read it; absent on older contexts. */
+  edge?: DossierEdgeLabel | null;
+};
+
+/** Which path wrote an edge label. */
+export type EdgeLabelPath = "core_relation" | "edge_labeler" | "user";
+
+/** How much the citing paper does with the cited work, in the labeler's judgement. */
+export type EdgeEngagement = "substantive" | "perfunctory" | "not_shown";
+
+/** A citation label stored with the context's dossier. */
+export type DossierEdgeLabel = {
+  relation: string;
+  reason: string;
+  quote: string | null;
+  path: EdgeLabelPath | null;
+  engagement: EdgeEngagement | null;
+  review_state: string;
+};
+
+/** The model's abstract against the deterministic extraction. */
+export type AbstractAgreement = {
+  /** Token F1 between the two; null when either is missing. */
+  token_f1: number | null;
+  model_found: boolean;
+  deterministic_found: boolean;
+  deterministic_status: "accepted" | "not_found" | "needs_review" | "needs_ocr";
 };
 
 export type ContextSource = {
@@ -226,11 +400,21 @@ export type PaperAnalysis = {
     assessed_at: string;
   } | null;
   prerequisites: string[];
+  /** The paper's printed headings in reading order; empty when it prints none. */
+  outline?: OutlineEntry[];
+  /** The logical reading units. */
   sections: PaperSection[];
   claims: Claim[];
   glossary: GlossaryEntry[];
   caveats: string[];
   reading_path: string[];
+  pipeline_version?: string | null;
+  /** The pipeline version that last refreshed each component, keyed abstract/context/structure. */
+  component_versions?: Partial<Record<"abstract" | "context" | "structure", string>>;
+  quality_warnings?: QualityWarning[];
+  /** Why the paper matters; absent on older analyses and when the node did not run. */
+  context?: PaperContext | null;
+  abstract_agreement?: AbstractAgreement | null;
 };
 
 export type PaperView = {
@@ -514,6 +698,93 @@ export type EdgeLabel = {
   model: string | null;
   created_at: string;
   mention: EdgeLabelMention | null;
+  /** Absent from servers older than the edge-label paths. */
+  path?: EdgeLabelPath;
+  engagement?: EdgeEngagement | null;
+  prompt_version?: number | null;
+};
+
+/** One current label as the Abstract page and the review panel read it. */
+export type EdgeLabelBrief = {
+  claim_id: string;
+  relation: string;
+  reason: string;
+  quote: string | null;
+  path: EdgeLabelPath | null;
+  engagement: EdgeEngagement | null;
+  review_state: EdgeLabelReviewState;
+  model: string | null;
+  prompt_version: number | null;
+  passage: string | null;
+  page: number | null;
+};
+
+/** An edge from (outgoing) or into (incoming) a paper, with its current label. */
+export type LabelledEdge = {
+  work_id: string;
+  title: string | null;
+  year: number | null;
+  first_author: string | null;
+  mention_count: number;
+  label: EdgeLabelBrief | null;
+};
+
+export type EdgeLabelCounts = {
+  edges: number;
+  labelled: number;
+  /** Labels that say what role the work plays (not passing mentions or declines). Absent before it was counted. */
+  labelled_with_role?: number;
+  unlabelled_with_passages: number;
+  unlabelled_without_passages: number;
+  by_path: Record<string, number>;
+  by_relation: Record<string, number>;
+  by_engagement: Record<string, number>;
+  perfunctory: number;
+  not_shown: number;
+  rejected: number;
+};
+
+/** How a labelling run ended; `partial` left edges unlabelled (failed calls, budget, call limit). */
+export type EdgeLabelRunStatus = "completed" | "partial" | "skipped" | "failed";
+
+/** What the edge labeler did in one run; fields absent in older runs read as zero. */
+export type EdgeLabelPass = {
+  model_calls?: number;
+  labeled?: number;
+  replaced?: number;
+  failed?: number;
+  first_error?: string | null;
+  over_budget?: number;
+  over_limit?: number;
+  rejected_for_grounding?: number;
+  misattributed?: number;
+  [key: string]: unknown;
+};
+
+/** The record of one labelling run (`edge-labels.json`). Counts beyond these are kept as JSON. */
+export type EdgeLabelRun = {
+  generated_at: string | null;
+  status: EdgeLabelRunStatus;
+  detail: string | null;
+  provider: string | null;
+  labeler: string | null;
+  prompt_version: number;
+  brief_digest?: string | null;
+  pipeline_version: string | null;
+  local_evidence_error: string | null;
+  core: Record<string, unknown> | null;
+  labels: EdgeLabelPass | null;
+  counts: EdgeLabelCounts;
+  edges: LabelledEdge[];
+};
+
+/** `GET /api/papers/{id}/edge-labels`. */
+export type PaperEdgeLabels = {
+  status: "ok" | "no_graph" | "not_linked" | "error";
+  work_id: string | null;
+  outgoing: LabelledEdge[];
+  incoming: LabelledEdge[];
+  run: EdgeLabelRun | null;
 };
 
 export type EdgeLabelEdit = {
@@ -642,7 +913,11 @@ export type ExpansionStatus = {
   expansion: ExpansionView | null;
 };
 
+export type ExpansionDirection = "references" | "cited_by";
+
 export type ExpandWorkOptions = {
+  /** Defaults to references on the server. */
+  direction?: ExpansionDirection;
   depth?: number;
   fanout?: number;
   refresh?: boolean;
@@ -705,50 +980,6 @@ export type LiteratureJob = {
   message?: string;
 };
 
-export type RampItemStatus = "unread" | "reading" | "read";
-
-export type RampStatusCounts = Record<RampItemStatus, number>;
-
-export type RampSummaryView = {
-  id: string;
-  title: string;
-  seed_work_id: string;
-  seed_title: string | null;
-  item_count: number;
-  status_counts: RampStatusCounts;
-  created_at: string;
-  updated_at: string;
-};
-
-export type RampPathStep = { work_id: string; title: string | null };
-
-export type RampItemView = {
-  work: Work;
-  /** Dense position, counting from 1. */
-  ordinal: number;
-  depth: number;
-  via_work_id: string | null;
-  /** The walk from the seed to this Work, both included. */
-  path: RampPathStep[];
-  status: RampItemStatus;
-  note: string | null;
-  added_at: string;
-  updated_at: string;
-  status_changed_at: string | null;
-};
-
-export type RampDetail = {
-  ramp: RampSummaryView;
-  items: RampItemView[];
-  local_papers: LocalPapersByWork;
-  acquisitions: AcquisitionsByWork;
-  expansions: Record<string, ExpansionView>;
-};
-
-export type RampItemAdd = { work_id: string; via_work_id?: string; note?: string };
-export type RampItemPatch = { status?: RampItemStatus; note?: string | null };
-export type RampOrderRequest = { work_ids: string[] } | { strategy: "foundational_first" };
-
 export type ProvenanceColumnKey =
   | "user"
   | "publisher"
@@ -803,4 +1034,324 @@ export type ClaimView = {
     citing_title: string | null;
   } | null;
   created_at: string;
+};
+
+// ---- Reading lists (spec: docs/reading-lists/spec.md) -------------------------------------
+
+export type ReadingStatus = "unread" | "reading" | "read";
+export type ReadingStatusCounts = Record<ReadingStatus, number>;
+export type ListOrigin = "manual" | "walk" | "generated";
+export type ListNodeKind = "work" | "topic" | "claim";
+export type ListEdgeKind = "prerequisite" | "covers" | "subtopic";
+export type ListNodeSource = "user" | "walk" | "citation" | "agent";
+export type ListEdgeSource = "user" | "agent";
+export type ListReview = "accepted" | "proposed";
+export type ClaimState = "unverified" | "ambiguous" | "contradicted" | "pending";
+export type ContextRelation = "builds_on" | "extends" | "contrasts" | "same_method" | "same_problem";
+
+/** A list as the server lists it (the stored list plus counts). */
+export type ListSummaryView = {
+  id: string;
+  workspace_id: string;
+  title: string;
+  description: string | null;
+  origin: ListOrigin;
+  seed_work_id: string | null;
+  goal: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+  seed_title: string | null;
+  /** Work and claim nodes. */
+  item_count: number;
+  topic_count: number;
+  claim_count: number;
+  proposed_count: number;
+  status_counts: ReadingStatusCounts;
+};
+
+/** A stored list without counts, as list search returns it. */
+export type ListRecord = Omit<
+  ListSummaryView,
+  "seed_title" | "item_count" | "topic_count" | "claim_count" | "proposed_count" | "status_counts"
+>;
+
+/** The fields a claim node carries: what was asserted, as entered. */
+export type ClaimFields = {
+  title: string;
+  authors: string[];
+  year: number | null;
+  venue: string | null;
+  doi: string | null;
+  arxiv: string | null;
+  raw: string | null;
+};
+
+/** A provider record offered for an ambiguous claim. */
+export type ClaimCandidate = {
+  provider_id: string;
+  title: string;
+  year: number | null;
+  authors: string[];
+  doi?: string | null;
+};
+
+/** A link from a node to a Work the reader has read (D16). */
+export type ContextLink = { work_id: string; relation: ContextRelation; note: string };
+
+export type ListPathStep = { work_id: string; title: string | null };
+
+/** One node of a list, flattened with the display fields the server adds. */
+export type ListNodeView = {
+  id: string;
+  list_id: string;
+  kind: ListNodeKind;
+  work_id: string | null;
+  label: string | null;
+  summary: string | null;
+  claim: ClaimFields | null;
+  claim_state: ClaimState | null;
+  candidates: ClaimCandidate[];
+  position: number;
+  note: string | null;
+  rationale: string | null;
+  context_links: ContextLink[];
+  source: ListNodeSource;
+  review: ListReview;
+  via_work_id: string | null;
+  /** The citation walk through this Work, both ends included; null when not walked. */
+  path: string[] | null;
+  generation_id: string | null;
+  added_at: string;
+  updated_at: string;
+  work: Work | null;
+  /** Counting from 1 in position order. */
+  ordinal: number;
+  depth: number;
+  path_steps: ListPathStep[];
+};
+
+export type ListEdgeView = {
+  list_id: string;
+  from: string;
+  to: string;
+  kind: ListEdgeKind;
+  source: ListEdgeSource;
+  review: ListReview;
+  created_at: string;
+};
+
+export type ReadingStateView = { status: ReadingStatus; changed_at: string | null };
+
+export type ListDetail = {
+  list: ListSummaryView;
+  nodes: ListNodeView[];
+  edges: ListEdgeView[];
+  /** Derived (citing, cited) pairs of member Work ids. */
+  citations: [string, string][];
+  /** Keyed by Work id, for every Work node. */
+  reading_states: Record<string, ReadingStateView>;
+  local_papers: LocalPapersByWork;
+  acquisitions: AcquisitionsByWork;
+  expansions: Record<string, ExpansionView>;
+};
+
+export type ListCreate = { title: string; description?: string; seed_work_id?: string };
+export type ListPatch = { title?: string; description?: string | null; archived?: boolean };
+export type ListsQuery = { work?: string; archived?: boolean | "only" };
+
+export type ClaimInput = {
+  title: string;
+  authors?: string[];
+  year?: number | null;
+  venue?: string | null;
+  doi?: string | null;
+  arxiv?: string | null;
+  raw?: string | null;
+};
+
+/** Exactly one of work_id, paper_id, topic, claim. */
+export type ListNodeAdd =
+  | { work_id: string; via_work_id?: string; topic_ids?: string[]; note?: string }
+  | { paper_id: string; topic_ids?: string[]; note?: string }
+  | { topic: { label: string; summary?: string } }
+  | { claim: ClaimInput; note?: string };
+
+export type ListNodePatch = {
+  note?: string | null;
+  label?: string;
+  summary?: string | null;
+  review?: "accepted";
+  resolve_to?: string;
+  /** A stored candidate's `provider_id`; the server makes or reuses its Work. */
+  resolve_to_candidate?: string;
+};
+
+/** What deleting a node removed; enough for the client to undo it. */
+export type RemovedListNode = {
+  node: Omit<ListNodeView, "work" | "ordinal" | "depth" | "path_steps">;
+  edges: ListEdgeView[];
+  was_seed: boolean;
+};
+
+export type ListEdgeRef = { from: string; to: string; kind: ListEdgeKind };
+
+export type ListOrderStrategy = "topological" | "year" | "foundational_first";
+export type ListOrderRequest = { node_ids: string[] } | { strategy: ListOrderStrategy };
+
+export type VerifyReport = {
+  checked: number;
+  resolved: number;
+  still_pending: number;
+  reclassified: number;
+  duplicates: number;
+  replaced: { from: string; to: string }[];
+};
+
+export type WorkReadingState = { work_id: string; status: ReadingStatus; changed_at: string };
+
+export type ListMembership = {
+  list_id: string;
+  title: string;
+  archived: boolean;
+  node_id: string;
+  topics: string[];
+  note: string | null;
+};
+
+export type WorkMemberships = { work_id: string; memberships: ListMembership[] };
+export type PaperMemberships = { paper_id: string; work_id: string | null; memberships: ListMembership[] };
+
+export type WorkHit = {
+  work_id: string | null;
+  paper_id: string | null;
+  title: string;
+  year: number | null;
+  authors: string[];
+  source: "library" | "graph" | "provider";
+  in_graph: boolean;
+  openalex_id: string | null;
+  doi: string | null;
+};
+
+export type GenerationLevel = "intro" | "survey" | "deep";
+export type GenerationState = "running" | "succeeded" | "failed" | "over_budget";
+
+export type GenerateRequest = {
+  goal: string;
+  /** 8 to 60; the server defaults to 20. */
+  size?: number;
+  level?: GenerationLevel;
+  anchors?: string[];
+  into_list?: string;
+  budget_usd?: number;
+};
+
+export type GenerationStatus = {
+  state: GenerationState;
+  /** Counts per pass and verification state; shape is owned by the pipeline. */
+  report: Record<string, unknown> | null;
+  spend_usd: number;
+  list_id: string | null;
+};
+
+// ---- Reading history ----------------------------------------------------------------------
+
+export type HistoryEventKind =
+  | "paper_opened" | "paper_left" | "view_changed" | "section_focused" | "figure_viewed"
+  | "page_reached" | "search_run" | "question_asked" | "link_followed" | "digest_opened"
+  | "graph_opened" | "work_inspected" | "list_opened" | "list_changed" | "list_generated"
+  | "fetch_requested";
+
+/** What a caller records; the queue adds the time, session and sequence number. */
+export type HistoryEventDraft = {
+  kind: HistoryEventKind;
+  paper_id?: string;
+  work_id?: string;
+  list_id?: string;
+  dwell_ms?: number;
+  detail?: Record<string, unknown>;
+};
+
+/** One event as sent to POST /api/history/events. */
+export type HistoryEventInput = HistoryEventDraft & {
+  occurred_at: string;
+  session_id: string;
+  client_seq: number;
+};
+
+export type HistoryIngestResult = { accepted: number; duplicates: number; nudged: string[] };
+
+/** One stored event as the timeline returns it. */
+export type HistoryEventView = {
+  id: number;
+  occurred_at: string;
+  session_id: string;
+  kind: HistoryEventKind;
+  paper_id: string | null;
+  work_id: string | null;
+  list_id: string | null;
+  dwell_ms: number | null;
+  detail: Record<string, unknown>;
+  client_seq: number;
+  work_title: string | null;
+};
+
+export type HistorySession = {
+  session_id: string;
+  started_at: string;
+  ended_at: string;
+  /** Newest first. */
+  events: HistoryEventView[];
+};
+
+export type HistoryTimeline = { sessions: HistorySession[]; next_before: string | null };
+
+export type HistoryQuery = { before?: string; kinds?: HistoryEventKind[]; q?: string; limit?: number };
+
+export type ReadingPosition = {
+  paper_id: string;
+  view: string;
+  page: number | null;
+  offset_utf16: number | null;
+  section_id: string | null;
+  scroll_ratio: number | null;
+  updated_at: string;
+};
+
+export type ReadingPositionInput = {
+  view: string;
+  page?: number | null;
+  offset_utf16?: number | null;
+  section_id?: string | null;
+  scroll_ratio?: number | null;
+};
+
+export type SectionDwell = { section_id: string; visits: number; dwell_ms: number };
+
+export type PaperHistorySummary = {
+  paper_id: string;
+  first_seen: string | null;
+  last_seen: string | null;
+  visits: number;
+  dwell_ms: number;
+  sections: SectionDwell[];
+  barely_read: boolean;
+  position: ReadingPosition | null;
+};
+
+export type InspectedWork = {
+  work_id: string;
+  title: string | null;
+  inspects: number;
+  last_inspected: string;
+};
+
+export type BarelyReadPaper = {
+  paper_id: string;
+  work_id: string | null;
+  first_seen: string;
+  last_seen: string;
+  visits: number;
+  dwell_ms: number;
 };

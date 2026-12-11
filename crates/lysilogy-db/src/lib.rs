@@ -21,8 +21,11 @@ pub mod curation;
 pub mod document;
 pub mod evidence;
 pub mod expansion;
+pub mod generation;
+pub mod history;
+pub mod list;
 pub mod prominence;
-pub mod ramp;
+pub mod reading_state;
 pub mod relationship;
 pub mod source_record;
 pub mod work;
@@ -287,6 +290,8 @@ mod tests {
             "source.bibliography_entry.ordinal",
             "graph.relationship_claim.superseded_by",
             "graph.relationship_claim.source_record_id",
+            "graph.relationship_claim.label_path",
+            "graph.relationship_claim.engagement",
             "source.bibliography_entry.fields",
             "graph.citation_mention.entry_id",
             "graph.citation_mention.marker_start",

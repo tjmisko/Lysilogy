@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { helpGroups } from "../lib/keymap";
 
 type HelpOverlayProps = { onClose: () => void };
 
@@ -34,8 +35,8 @@ const GROUPS = [
       ["f (graph, Work open)", "Fetch an open-access copy of the selected work"],
       ["s (graph, Work open)", "Sources: every claimed title, year, author list, venue and DOI by source; override any field"],
       ["w / double-click (graph)", "Expand / collapse the selected work's references in place (up to 3 hops, 6 expansions) (radial view)"],
-      ["y (graph)", "Add the selected work to the reading ramp, with the works that lead to it; starts a ramp if none exists (radial view)"],
-      ["R (graph)", "Show / hide the reading ramp sidebar: status, notes, order, open or fetch each work (radial view)"],
+      ["y (graph)", "Add the selected work to the current reading list, with the works that lead to it; starts a list if none exists (radial view)"],
+      ["R (graph)", "Show / hide the reading list sidebar: status, notes, order, open or fetch each work (radial view)"],
       ["v (graph)", "Switch between the radial graph and the year histogram"],
       ["h / l · j / k (year view)", "Move between years / within a year; hovering a card also moves; the open Work panel follows"],
       ["g", "Open the technical glossary (pause after one g)"],
@@ -50,6 +51,7 @@ const GROUPS = [
       ["P", "Toggle paged / continuous PDF reading"],
       ["R", "Rotate continuous scrolling: vertical / horizontal"],
       ["+ / −", "Show one fewer / one more page column in Overview"],
+      ["O", "Overview: switch between logical units and the printed outline"],
       ["I", "Toggle dark ink / true colour for every rendered PDF page"],
     ],
   },
@@ -86,6 +88,20 @@ const GROUPS = [
     ],
   },
   {
+    title: "PDF · Grade objects",
+    commands: [
+      ["G · :grade", "Grade the detector's figures and tables here / open the next queued paper"],
+      ["j / k", "Next / previous object, turning pages as needed"],
+      ["y / n / u", "Mark the detector box correct / reject it / clear the verdict"],
+      ["e · drag", "Draw the corrected box for this object"],
+      ["a · drag · f / t · label ↵ · ↵", "Add a missed object: draw, choose kind, type its printed label, confirm the caption (c clears it)"],
+      ["x", "Remove the focused addition"],
+      ["c", "Toggle complete once every object has a verdict"],
+      ["N", "Save, then open the next ungraded paper"],
+      ["? · Esc / q", "Show the key list · leave grading (changes autosave)"],
+    ],
+  },
+  {
     title: "Notes · Vim",
     commands: [
       ["i / a / o · Esc", "Enter Insert mode / return to Normal without closing notes"],
@@ -104,9 +120,17 @@ const GROUPS = [
   {
     title: "Application",
     commands: [
-      ["b", "Open the paper finder"],
+      ["g l", "Open the lists index (type both within a moment)"],
+      ["g r", "Open the reading history"],
+      ["Y", "Add the paper, selected card or graph work to a list (picker)"],
+      ["M", "Lists this paper or work is on: j/k, Enter open, x remove, u undo"],
+      [":lists · :list · :list-new · :generate · :history", "Open or create a list, generate one, open history"],
+      [":order · :verify · :delete-list", "Write a list's order, verify its claims, delete a list by its exact title"],
+      [":read · :reading · :unread", "Set the current work's reading status"],
+      [":import · :rescan", "Import a PDF from a URL; rescan library folders"],
       ["F1", "Find a paper outside the notes buffer"],
       ["F10", "Fuzzy-find and switch articles"],
+      ["F2", "Review this paper's output against the rubric"],
       ["Home layouts", "Gallery, two-column list, list, or details with abstracts"],
       [":analyze", "Analyze with the selected provider"],
       [":supercut", "Create a source-verified cut with Lysilogos"],
@@ -120,6 +144,11 @@ const GROUPS = [
     ],
   },
 ] as const;
+
+type HelpGroup = { title: string; commands: readonly (readonly [string, string])[] };
+
+// The list surfaces render from the audited keymap table, after the application group.
+const ALL_GROUPS: readonly HelpGroup[] = [...GROUPS, ...helpGroups()];
 
 export function HelpOverlay({ onClose }: HelpOverlayProps) {
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -155,11 +184,11 @@ export function HelpOverlay({ onClose }: HelpOverlayProps) {
           </button>
         </header>
         <div className="key-groups">
-          {GROUPS.map((group) => (
+          {ALL_GROUPS.map((group) => (
             <section key={group.title}>
               <h3>{group.title}</h3>
               {group.commands.map(([keys, action]) => (
-                <div key={keys}>
+                <div key={`${keys}|${action}`}>
                   <kbd>{keys}</kbd>
                   <span>{action}</span>
                 </div>

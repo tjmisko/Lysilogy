@@ -75,14 +75,16 @@ pub async fn load_or_build_priority(
     tokio::fs::create_dir_all(directory)
         .await
         .map_err(|error| Error::io(directory, error))?;
-    let index = tokio::time::timeout(BUILD_TIMEOUT, build(source, directory, &stamp, priority))
-        .await
-        .map_err(|_| {
-            Error::Task(
-                "Reading index timed out after 180 seconds; retry to resume cached OCR pages."
-                    .into(),
-            )
-        })??;
+    let index = tokio::time::timeout(
+        BUILD_TIMEOUT,
+        Box::pin(build(source, directory, &stamp, priority)),
+    )
+    .await
+    .map_err(|_| {
+        Error::Task(
+            "Reading index timed out after 180 seconds; retry to resume cached OCR pages.".into(),
+        )
+    })??;
     persist(source, directory, stamp, index).await
 }
 

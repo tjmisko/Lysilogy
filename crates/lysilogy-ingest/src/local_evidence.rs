@@ -37,7 +37,7 @@ use crate::reference::{
 pub const LOCAL_BIBLIOGRAPHY_KIND: &str = "local_bibliography";
 
 /// Extractor recorded on claims parsed from a printed bibliography entry.
-const BIB_EXTRACTOR: &str = "bib-v1";
+const BIB_EXTRACTOR: &str = EXTRACTOR_VERSION;
 
 /// Actor recorded on automatic merges.
 const MERGE_ACTOR: &str = "lit:auto";
@@ -153,6 +153,11 @@ pub async fn run_local_evidence(
     }
 
     let (record, drifted) = persist_extraction(ctx, &input).await?;
+    // Edges asserted from an earlier extractor's entries for this document are
+    // replaced by this extraction's, not mixed with them.
+    ctx.evidence
+        .withdraw_superseded_assertions(input.document_version, record)
+        .await?;
     let stored = stored_entries(ctx, &input, record).await?;
     let neighborhood = ctx.citations.outgoing(input.citing_work).await?;
 
@@ -783,7 +788,7 @@ async fn attach_identifiers(
     Ok(())
 }
 
-/// Map a bib-v1 field confidence to a claim confidence; a present value never
+/// Map a printed-bibliography field confidence to a claim confidence; a present value never
 /// has `Missing`, so that case falls back to the weakest parser tier.
 const fn claim_confidence(confidence: FieldConfidence) -> ClaimConfidence {
     match confidence {
@@ -814,7 +819,7 @@ const fn entry_claim<'a>(
 }
 
 /// Record the entry's parsed fields as `citing_bibliography` claims on the
-/// Work it resolved to. Fields that bib-v1 left `Missing` write nothing.
+/// Work it resolved to. Fields the extractor left `Missing` write nothing.
 /// Returns how many claim rows were inserted (already-recorded ones do not
 /// count).
 async fn record_entry_claims(
@@ -1170,12 +1175,90 @@ mod tests {
         assert_eq!(mentions, 3);
         let record = h
             .records
-            .get(LOCAL_BIBLIOGRAPHY_KIND, &format!("{}|bib-v1", h.sha))
+            .get(
+                LOCAL_BIBLIOGRAPHY_KIND,
+                &format!("{}|{EXTRACTOR_VERSION}", h.sha),
+            )
             .await
             .expect("record")
             .expect("payload");
         assert_eq!(record["entry_count"], 2);
-        assert_eq!(record["extractor"], "bib-v1");
+        assert_eq!(record["extractor"], EXTRACTOR_VERSION);
+    }
+
+    #[tokio::test]
+    async fn should_replace_earlier_extractor_edges_when_the_extractor_version_changes() {
+        let (_guard, h) = harness!();
+        // An earlier extractor split an entry badly and asserted an edge to a
+        // fragment stub; its record has a different version suffix.
+        let fragment = h.work_with_title(&h.title("18(1), pp"), None).await;
+        let old_record = h
+            .records
+            .upsert(
+                LOCAL_BIBLIOGRAPHY_KIND,
+                &format!("{}|bib-v0", h.sha),
+                Coverage::Complete,
+                &json!({"extractor": "bib-v0"}),
+            )
+            .await
+            .expect("old record");
+        let old_entries = h
+            .evidence
+            .insert_entries(
+                h.version,
+                old_record,
+                &[NewEntry {
+                    entry_key: "bib-v0:1".to_owned(),
+                    ordinal: 0,
+                    raw_text: "18(1), pp. 3-31.".to_owned(),
+                    printed_key: None,
+                    fields: json!({}),
+                    page: 2,
+                    text_start: 0,
+                    text_end: 10,
+                    member_spans: json!([]),
+                    region: None,
+                }],
+            )
+            .await
+            .expect("old entries");
+        h.citations
+            .add_entry_assertion(h.citing.id, fragment.id, old_entries[0])
+            .await
+            .expect("old assertion");
+
+        let bibliography = numbered(&[
+            entry(
+                1,
+                &format!("Adams. {}. 2020.", h.title("Upgraded first study")),
+            ),
+            entry(
+                2,
+                &format!("Baker. {}. 2021.", h.title("Upgraded second study")),
+            ),
+        ]);
+        let summary = h.run(&bibliography).await;
+        assert_eq!(summary.local_edges, 2, "{summary:?}");
+        let outgoing = h.outgoing().await;
+        assert_eq!(outgoing.len(), 2);
+        assert!(outgoing.iter().all(|work| work.id != fragment.id));
+        let edges = h
+            .evidence
+            .local_edges(h.citing.id, h.version)
+            .await
+            .expect("edges");
+        assert_eq!(edges.len(), 2);
+        assert!(edges.iter().all(|edge| edge.0 != fragment.id));
+        let entries = h
+            .evidence
+            .entries_for_version(h.version)
+            .await
+            .expect("entries");
+        assert!(entries.iter().all(|entry| {
+            entry
+                .entry_key
+                .starts_with(&format!("{EXTRACTOR_VERSION}:"))
+        }));
     }
 
     #[tokio::test]
@@ -1276,16 +1359,18 @@ mod tests {
             .add_assertion(h.citing.id, provider.id, Some(record))
             .await
             .expect("provider edge");
+        // The run marker is long enough that two titles sharing it can pass
+        // the fuzzy title floor on their trigrams alone, so the unrelated
+        // entry gets its own random suffix instead.
+        let unrelated = format!("Unrelated second paper {}", uuid::Uuid::new_v4().simple());
         let bibliography = numbered(&[
             entry(1, &format!("Adams. {title}. 2020.")),
-            entry(
-                2,
-                &format!("Baker. {}. 2021.", h.title("Unrelated second paper")),
-            ),
+            entry(2, &format!("Baker. {unrelated}. 2021.")),
         ]);
         let summary = h.run(&bibliography).await;
         assert_eq!(summary.resolutions.title_match, 1, "{summary:?}");
-        assert_eq!(summary.local_edges, 2);
+        assert_eq!(summary.ambiguous_entries, 0, "{summary:?}");
+        assert_eq!(summary.local_edges, 2, "{summary:?}");
         assert_eq!(summary.edges_also_from_provider, 1);
         let outgoing = h.outgoing().await;
         assert!(outgoing.iter().any(|work| work.id == provider.id));
@@ -1390,13 +1475,13 @@ mod tests {
         .expect("provenance");
         assert_eq!(
             (provenance.0.as_str(), provenance.1.as_str(), provenance.3),
-            ("citing_bibliography", "bib-v1", true)
+            ("citing_bibliography", EXTRACTOR_VERSION, true)
         );
         assert_eq!(provenance.2, "heuristic");
         assert!(
             provenance
                 .4
-                .is_some_and(|locator| locator.starts_with("bib-v1:"))
+                .is_some_and(|locator| locator.starts_with(&format!("{EXTRACTOR_VERSION}:")))
         );
     }
 
@@ -1529,7 +1614,10 @@ mod tests {
         assert_eq!(summary.resolved_entries, 2);
         let stored = h
             .records
-            .get(LOCAL_BIBLIOGRAPHY_KIND, &format!("{}|bib-v1", h.sha))
+            .get(
+                LOCAL_BIBLIOGRAPHY_KIND,
+                &format!("{}|{EXTRACTOR_VERSION}", h.sha),
+            )
             .await
             .expect("record")
             .expect("payload");
@@ -1667,8 +1755,8 @@ mod tests {
             ProvenanceField::Doi,
         ] {
             let claim = claim_of(&claims, field);
-            assert_eq!(claim.extractor, "bib-v1");
-            assert_eq!(claim.locator.as_deref(), Some("bib-v1:1"));
+            assert_eq!(claim.extractor, EXTRACTOR_VERSION);
+            assert_eq!(claim.locator, Some(format!("{EXTRACTOR_VERSION}:1")));
             assert!(claim.entry_id.is_some() && claim.source_record_id.is_some());
         }
         assert_eq!(

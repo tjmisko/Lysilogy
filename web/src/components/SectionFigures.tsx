@@ -4,6 +4,7 @@ import type { LayoutPage, PaperSection } from "../types";
 import { readingIndexUrl, type ReadingIndex } from "../lib/readingIndex";
 import { externalSectionFigures } from "../lib/sectionFigures";
 import { usePdfDocument } from "../hooks/usePdfDocument";
+import { historyViewFigure } from "../hooks/useHistoryCapture";
 
 type Figure = ReadingIndex["figures"][number];
 function FigurePage({ url, figure, onClose, onFullPaper, darkInk }: { url: string; figure: Figure; onClose: () => void; onFullPaper: (page: number) => void; darkInk: boolean }) {
@@ -14,6 +15,7 @@ function FigurePage({ url, figure, onClose, onFullPaper, darkInk }: { url: strin
   const [width, setWidth] = useState(600);
   const [full, setFull] = useState(figure.rect === null);
   const [renderError, setRenderError] = useState("");
+  useEffect(() => historyViewFigure(figure.label, figure.page), [figure.label, figure.page]);
   useEffect(() => {
     close.current?.focus();
     const node = host.current;
@@ -65,7 +67,8 @@ export function SectionFigures({ url, section, pages, darkInk, onFullPaper }: { 
   const trigger = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    void fetch(readingIndexUrl(url), { signal: controller.signal }).then(async (response) => {
+    // Revalidate: figure regions improve once background graphics finish.
+    void fetch(readingIndexUrl(url), { signal: controller.signal, cache: "no-cache" }).then(async (response) => {
       if (!response.ok) throw new Error("Figure references unavailable");
       const data = await response.json() as ReadingIndex;
       if (!Array.isArray(data.figures)) throw new Error("Figure references unavailable");

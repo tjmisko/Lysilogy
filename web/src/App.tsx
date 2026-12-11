@@ -12,13 +12,20 @@ import { CommandMenu } from "./components/CommandMenu";
 import { PassageQuestion } from "./components/PassageQuestion";
 import { DigestPanel } from "./components/DigestPanel";
 import { ExperimentPanel } from "./components/ExperimentPanel";
+import { ReviewPanel } from "./components/ReviewPanel";
 import { GlossaryView } from "./components/GlossPanel";
 import { HelpOverlay } from "./components/HelpOverlay";
 import { HomePage } from "./components/HomePage";
 import { ImportPdfDialog } from "./components/ImportPdfDialog";
 import { MarkdownReader } from "./components/MarkdownReader";
 import { PaperSwitcher } from "./components/PaperSwitcher";
+import { HistoryPage } from "./components/HistoryPage";
+import { ListMembership } from "./components/ListMembership";
+import { ListPage } from "./components/ListPage";
+import { ListPicker } from "./components/ListPicker";
+import { GenerationStrip, ListsPage } from "./components/ListsPage";
 import { PdfReader } from "./components/PdfReader";
+import { requestObjectGrading } from "./components/PdfObjectGrading";
 import { LiteratureGraph } from "./components/LiteratureGraph";
 import { LITERATURE_QUIT_EVENT } from "./lib/literatureEvents";
 import type { SourceFocus } from "./components/PdfSourceTools";
@@ -26,9 +33,23 @@ import { QueuePanel } from "./components/QueuePanel";
 import { ReaderToolsPanel } from "./components/ReaderToolsPanel";
 import { SectionAtlas } from "./components/SectionAtlas";
 import { useGlobalKeys } from "./hooks/useGlobalKeys";
+import { useHistoryCapture } from "./hooks/useHistoryCapture";
+import { restoreTarget } from "./lib/historyCapture";
 import { useTabPhase } from "./hooks/useTabPhase";
 import { api } from "./lib/api";
+import { gradesApi } from "./lib/objects";
+import {
+  LISTS_CHANGED_EVENT,
+  OPEN_LIST_MEMBERSHIP_EVENT,
+  OPEN_LIST_PICKER_EVENT,
+  sendListCommand,
+  type PickerTarget,
+} from "./lib/listEvents";
+import { parseAppCommand, parseAppRoute, resolveListTitle, routeHash, sameRoute, type AppCommand, type AppRoute } from "./lib/listRoute";
+import type { ListViewId } from "./lib/listViews";
+import { useGeneration, type GenerationRun } from "./lib/useGeneration";
 import type {
+  ListMembership as PaperListMembership,
   AnalysisProvider,
   Clarification,
   Highlight,
@@ -38,6 +59,7 @@ import type {
   PaperSection,
   PaperView,
   ProcessingQueue,
+  ReadingPosition,
 } from "./types";
 
 type Panel = "digest" | "help" | null;
@@ -46,6 +68,17 @@ type TextMode = "markdown" | "pdf";
 
 const VIEW_ORDER: ViewMode[] = ["abstract", "overview", "glossary", "text", "sources"];
 const VIEW_STORAGE_KEY = "lysilogy.reader-view";
+const OVERVIEW_MODE_STORAGE_KEY = "lysilogy.overview-mode";
+
+type OverviewMode = "units" | "outline";
+
+function initialOverviewMode(): OverviewMode {
+  try {
+    return window.localStorage.getItem(OVERVIEW_MODE_STORAGE_KEY) === "outline" ? "outline" : "units";
+  } catch {
+    return "units";
+  }
+}
 
 const PROCESSING_STATES = new Set(["queued", "extracting", "analyzing"]);
 
@@ -91,6 +124,8 @@ export function App() {
   const [pageSnapshots, setPageSnapshots] = useState<PageSnapshot[]>([]);
   const focusRestore = useRef<{ scroll: number } | null>(null);
   const [activeSection, setActiveSection] = useState(0);
+  const [preferredOverviewMode, setOverviewMode] = useState<OverviewMode>(initialOverviewMode);
+  const [activeOutline, setActiveOutline] = useState(0);
   const [refreshingComponent, setRefreshingComponent] = useState<"abstract" | "context" | "structure" | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [preferredView, setView] = useState<ViewMode>(initialView);
@@ -101,6 +136,7 @@ export function App() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [experimentOpen, setExperimentOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [sourceFocus, setSourceFocus] = useState<(SourceFocus & { paperId: string }) | null>(null);
   const sourceFocusNonce = useRef(0);
   const [toolsTab, setToolsTab] = useState<"supercut" | "references" | null>(null);
@@ -125,6 +161,22 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [appRoute, setAppRoute] = useState<AppRoute | null>(() => parseAppRoute(window.location.hash));
+  const appRouteRef = useRef(appRoute);
+  const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null);
+  const [membershipTarget, setMembershipTarget] = useState<PickerTarget | null>(null);
+  const [listsVersion, setListsVersion] = useState(0);
+  const [membershipsVersion, setMembershipsVersion] = useState(0);
+  const [memberships, setMemberships] = useState<PaperListMembership[]>([]);
+  // `g l` and `g r` swallow the second key, so the pending `g` must not open the glossary.
+  const suppressGlossUntil = useRef(0);
+  const listOverlay = pickerTarget !== null || membershipTarget !== null;
+  useEffect(() => { appRouteRef.current = appRoute; }, [appRoute]);
+  useHistoryCapture({
+    paperId: selectedId,
+    view: view === "text" ? textMode : view,
+    listId: appRoute?.kind === "list" ? appRoute.listId : null,
+  });
   const mainStageRef = useRef<HTMLElement>(null);
   const closeReaderTools = useCallback(() => setToolsTab(null), []);
   const home = selectedId === null;
@@ -158,6 +210,14 @@ export function App() {
       // The reader remains usable when storage is unavailable.
     }
   }, [preferredView]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(OVERVIEW_MODE_STORAGE_KEY, preferredOverviewMode);
+    } catch {
+      // A per-viewer convenience only.
+    }
+  }, [preferredOverviewMode]);
 
   const refreshLibrary = useCallback(async (): Promise<LibraryResponse> => {
     const next = await api.library();
@@ -226,7 +286,8 @@ export function App() {
   useEffect(() => {
     const onFunctionKey = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || document.querySelector(".import-pdf-dialog") !== null) return;
-      if (event.key.length === 1 && document.querySelector('.pdf-reader[data-link-hints="true"]') !== null) return;
+      if (document.querySelector("[data-list-overlay]") !== null) return;
+      if (event.key.length === 1 && document.querySelector('.pdf-reader[data-link-hints="true"], .pdf-reader[data-object-grading="true"]') !== null) return;
       if (event.target instanceof Element && event.target.closest(".notes-panel") !== null) return;
       if (event.key === "F1") {
         event.preventDefault();
@@ -241,6 +302,10 @@ export function App() {
         setCommandOpen(false);
         setQueueOpen(false);
         setSwitcherOpen((open) => !open);
+      } else if (event.key === "F2") {
+        event.preventDefault();
+        setCommandOpen(false);
+        setReviewOpen((open) => !open);
       } else if (event.key === ":" && !isEditableTarget(event.target)) {
         event.preventDefault();
         setPanel(null);
@@ -305,6 +370,7 @@ export function App() {
       appliedPaperRequest.current = ++paperRequest.current;
       focusRestore.current = null;
       setActiveSection(0);
+      setActiveOutline(0);
       setPanel(null);
       setSwitcherOpen(false);
       setCommandOpen(false);
@@ -321,6 +387,7 @@ export function App() {
       setView("abstract");
       setTextMode("pdf");
       setSelectedId(id);
+      setAppRoute(null);
       setPaperView(null);
       setError(null);
       void loadPaper(id).catch((reason: unknown) => {
@@ -338,6 +405,7 @@ export function App() {
     appliedPaperRequest.current = ++paperRequest.current;
     focusRestore.current = null;
     setSelectedId(null);
+    setAppRoute(null);
     setPaperView(null);
     setPaperMap(null);
     setMapLoading(false);
@@ -353,13 +421,154 @@ export function App() {
     setError(null);
   }, [requestNotesClose]);
 
+  const openRoute = useCallback(function navigateToRoute(route: AppRoute, history: "push" | "replace" = "push"): void {
+    if (selectedIdRef.current !== null && requestNotesClose(() => navigateToRoute(route, history))) return;
+    const hash = routeHash(route);
+    if (window.location.hash !== hash) {
+      if (history === "push") window.history.pushState(null, "", hash);
+      else window.history.replaceState(null, "", hash);
+    }
+    if (selectedIdRef.current !== null) openHome(false);
+    setPanel(null);
+    setSwitcherOpen(false);
+    setCommandOpen(false);
+    setQueueOpen(false);
+    setPickerTarget(null);
+    setMembershipTarget(null);
+    setAppRoute((current) => sameRoute(current, route) ? current : route);
+  }, [openHome, requestNotesClose]);
+
+  const openList = useCallback((listId: string, view: ListViewId = 1): void => {
+    openRoute({ kind: "list", listId, view });
+  }, [openRoute]);
+
+  // What the list keys need to know without re-registering their listener on every render.
+  const listKeyContext = useRef({ blocked: false, selectedId: null as string | null, papers: [] as LibraryResponse["papers"], openRoute });
+  useEffect(() => {
+    listKeyContext.current = {
+      blocked: commandOpen || switcherOpen || queueOpen || experimentOpen || toolsTab !== null || panel !== null
+        || sourceQuestion !== null || notesOpen || listOverlay || importOpen,
+      selectedId,
+      papers: library?.papers ?? [],
+      openRoute,
+    };
+  });
+
+  // `g l` and `g r` open the lists and the history; `Y` adds to a list and `M` shows the lists an item is on.
+  // Registered once, before any reader surface mounts, so those surfaces' own `g` handling sees the keys second.
+  useEffect(() => {
+    let pendingG = 0;
+    const resolveTarget = (): PickerTarget | null => {
+      const context = listKeyContext.current;
+      const active = document.activeElement instanceof Element ? document.activeElement : null;
+      const declared = active?.closest<HTMLElement>("[data-list-target-work], [data-list-target-paper]")
+        ?? document.querySelector<HTMLElement>(".list-page[data-list-target-work], .list-page[data-list-target-paper]");
+      if (declared !== null) {
+        const { listTargetWork: workId, listTargetPaper: paperId, listTargetTitle: title } = declared.dataset;
+        return { ...(workId === undefined ? {} : { workId }), ...(paperId === undefined ? {} : { paperId }), ...(title === undefined ? {} : { title }) };
+      }
+      const graphNode = active?.closest<HTMLElement>(".literature-graph [data-node-id]") ?? null;
+      if (graphNode?.dataset.nodeId !== undefined) return { workId: graphNode.dataset.nodeId };
+      // The graph's j/k moves .is-active without moving focus.
+      const activeNode = document.querySelector<HTMLElement>(".literature-graph .literature-node.is-active[data-node-id]");
+      if (activeNode?.dataset.nodeId !== undefined) {
+        const label = activeNode.getAttribute("aria-label");
+        return { workId: activeNode.dataset.nodeId, ...(label === null || label === "" ? {} : { title: label }) };
+      }
+      if (context.selectedId !== null) {
+        const paper = context.papers.find((entry) => entry.id === context.selectedId);
+        return { paperId: context.selectedId, ...(paper === undefined ? {} : { title: paper.metadata.title }) };
+      }
+      const card = document.querySelector<HTMLElement>(".paper-card.is-active");
+      const cardPaperId = card?.dataset.paperId;
+      if (cardPaperId === undefined) return null;
+      const cardPaper = context.papers.find((entry) => entry.id === cardPaperId);
+      return { paperId: cardPaperId, ...(cardPaper === undefined ? {} : { title: cardPaper.metadata.title }) };
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (isEditableTarget(event.target) || target?.closest(".notes-panel") != null
+        || document.querySelector("[data-list-overlay]") !== null
+        || document.querySelector('.pdf-reader[data-source-cursor="true"], .pdf-reader[data-source-visual="true"], .pdf-reader[data-source-local-mode="true"], .pdf-reader[data-link-hints="true"]') !== null
+        || listKeyContext.current.blocked) {
+        pendingG = 0;
+        return;
+      }
+      const now = Date.now();
+      const key = event.key;
+      const afterG = pendingG !== 0 && now - pendingG < 600;
+      pendingG = 0;
+      if (afterG && (key === "l" || key === "r")) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        suppressGlossUntil.current = now + 900;
+        listKeyContext.current.openRoute({ kind: key === "l" ? "lists" : "history" });
+        return;
+      }
+      if (key === "g") {
+        // Not consumed: gg and the glossary prefix keep working. A bare g followed by l or r is ours.
+        pendingG = afterG ? 0 : now;
+        return;
+      }
+      if (key !== "Y" && key !== "M") return;
+      const picked = resolveTarget();
+      if (picked === null) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (key === "Y") setPickerTarget(picked);
+      else setMembershipTarget(picked);
+    };
+    const onOpenPicker = (event: Event): void => {
+      if (event instanceof CustomEvent) setPickerTarget(event.detail as PickerTarget);
+    };
+    const onOpenMembership = (event: Event): void => {
+      if (event instanceof CustomEvent) setMembershipTarget(event.detail as PickerTarget);
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener(OPEN_LIST_PICKER_EVENT, onOpenPicker);
+    window.addEventListener(OPEN_LIST_MEMBERSHIP_EVENT, onOpenMembership);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener(OPEN_LIST_PICKER_EVENT, onOpenPicker);
+      window.removeEventListener(OPEN_LIST_MEMBERSHIP_EVENT, onOpenMembership);
+    };
+  }, []);
+
+  // The lists a paper is on, for the chips under its title.
+  useEffect(() => {
+    const bump = (): void => setMembershipsVersion((version) => version + 1);
+    window.addEventListener(LISTS_CHANGED_EVENT, bump);
+    return () => window.removeEventListener(LISTS_CHANGED_EVENT, bump);
+  }, []);
+  useEffect(() => {
+    if (selectedId === null) {
+      window.queueMicrotask(() => setMemberships([]));
+      return;
+    }
+    const controller = new AbortController();
+    void api.paperLists(selectedId, controller.signal).then((found) => {
+      if (!controller.signal.aborted) setMemberships(found.memberships);
+    }).catch(() => {
+      if (!controller.signal.aborted) setMemberships([]);
+    });
+    return () => controller.abort();
+  }, [membershipsVersion, selectedId]);
+
   useEffect(() => {
     const readRoute = (): void => {
       const id = initialPaperId();
+      const route = parseAppRoute(window.location.hash);
       // Browsers emit both events for a single back/forward hash traversal.
-      if (id === selectedIdRef.current) return;
+      if (id === selectedIdRef.current) {
+        setAppRoute((current) => sameRoute(current, route) ? current : route);
+        return;
+      }
       const applyRoute = () => {
-        if (id === null) openHome(false);
+        if (id === null) {
+          openHome(false);
+          setAppRoute(route);
+        }
         else if (library !== null && !library.papers.some((paper) => paper.id === id)) {
           openHome(false);
           window.history.replaceState(null, "", "#home");
@@ -419,6 +628,13 @@ export function App() {
 
   const sections = useMemo(() => paperView?.analysis?.sections ?? [], [paperView?.analysis]);
   const selectedSection = sections[activeSection] ?? null;
+  const outline = useMemo(() => paperView?.analysis?.outline ?? [], [paperView?.analysis]);
+  // A paper without printed headings always shows its logical units.
+  const overviewMode: OverviewMode = outline.length > 0 ? preferredOverviewMode : "units";
+  const outlineUnit = useCallback((index: number): number | null => {
+    const unit = sections.findIndex((section) => (section.outline_entries ?? []).includes(index));
+    return unit < 0 ? null : unit;
+  }, [sections]);
 
   const openSection = useCallback((section?: PaperSection, index?: number): void => {
     const target = section ?? sections[activeSection];
@@ -462,6 +678,17 @@ export function App() {
     setSourceFocus({ paperId: target.paperId, page: target.page, start: target.start, end: target.end, passage: target.passage, nonce: sourceFocusNonce.current });
   }, [selectPaper]);
 
+  // Reopen from the history at the saved place. A section position keeps its page, so it opens the full PDF there.
+  const openAtPosition = useCallback((paperId: string, position: ReadingPosition | null): void => {
+    selectPaper(paperId);
+    const target = restoreTarget(position);
+    if (target === null) return;
+    focusRestore.current = null;
+    setTextMode(target.textMode);
+    setView(target.view);
+    if (target.page !== null) setPdfPage(target.page);
+  }, [selectPaper]);
+
   const openPage = useCallback((page: number): void => {
     focusRestore.current = null;
     setPdfPage(page);
@@ -470,10 +697,29 @@ export function App() {
     setView("text");
   }, []);
 
+  const openOutlineEntry = useCallback((index: number): void => {
+    setActiveOutline(index);
+    const unit = outlineUnit(index);
+    const target = unit === null ? undefined : sections[unit];
+    if (unit !== null && target !== undefined) openSection(target, unit);
+    else {
+      const entry = outline[index];
+      if (entry !== undefined) openPage(entry.page);
+    }
+  }, [openPage, openSection, outline, outlineUnit, sections]);
+
   const openGlossary = useCallback((): void => {
     setPanel(null);
     setView("glossary");
   }, []);
+
+  const openGradingPaper = useCallback((id: string): void => {
+    requestObjectGrading(id);
+    selectPaper(id);
+    setPdfPage(1);
+    setTextMode("pdf");
+    setView("text");
+  }, [selectPaper]);
 
   const cycleView = useCallback((delta: -1 | 1): void => {
     setPanel(null);
@@ -556,6 +802,94 @@ export function App() {
     void refreshQueue();
   }, [provider, refreshQueue, refreshingComponent, selectedId]);
 
+  const onGenerationFinished = useCallback((run: GenerationRun): void => {
+    setListsVersion((version) => version + 1);
+    const state = run.status?.state;
+    if (state === "succeeded") setNotice(`Drafted “${run.goal}”. Press g l to see it.`);
+    else if (state === "over_budget") setNotice(`Stopped at the budget. What was verified is on the list: “${run.goal}”.`);
+    else setError(`Drafting “${run.goal}” failed.`);
+  }, []);
+  const generation = useGeneration(onGenerationFinished);
+  const startGeneration = generation.start;
+
+  const runListCommand = useCallback((command: AppCommand): void => {
+    const fail = (reason: unknown, fallback: string): void => setError(reason instanceof Error ? reason.message : fallback);
+    const route = appRouteRef.current;
+    switch (command.kind) {
+      case "error":
+        setError(command.message);
+        return;
+      case "lists":
+        openRoute({ kind: "lists" });
+        return;
+      case "history":
+        openRoute({ kind: "history" });
+        return;
+      case "list":
+        void api.listLists({ archived: true }).then(({ lists }) => {
+          const found = resolveListTitle(lists, command.title);
+          if (found.kind === "found") openList(found.list.id);
+          else if (found.kind === "missing") setError(`No list is titled “${command.title}”.`);
+          else setError(`“${command.title}” matches ${found.matches.length} lists: ${found.matches.slice(0, 4).map((list) => list.title).join("; ")}. Type more of the title.`);
+        }).catch((reason: unknown) => fail(reason, "Could not load the lists."));
+        return;
+      case "list-new":
+        void api.createList({ title: command.title }).then((created) => {
+          setListsVersion((version) => version + 1);
+          setNotice(`Created “${created.list.title}”.`);
+          openList(created.list.id);
+        }).catch((reason: unknown) => fail(reason, "Could not create the list."));
+        return;
+      case "generate": {
+        const into = route?.kind === "list" ? route.listId : undefined;
+        setNotice(into === undefined ? "Drafting a new list. It appears under g l when done." : "Drafting proposals for this list. They wait in Review (7).");
+        startGeneration({ goal: command.goal, ...(into === undefined ? {} : { into_list: into }) })
+          .catch((reason: unknown) => fail(reason, "Could not start the draft."));
+        return;
+      }
+      case "delete-list":
+        void api.listLists({ archived: true }).then(async ({ lists }) => {
+          // Deleting is the one command that asks for the whole title, so a typo cannot delete the wrong list.
+          const exact = lists.filter((list) => list.title === command.title);
+          if (exact.length !== 1 || exact[0] === undefined) {
+            setError(exact.length > 1 ? `More than one list is titled “${command.title}”. Delete it from the CLI by id.` : `No list is titled exactly “${command.title}”. Type the full title after :delete-list.`);
+            return;
+          }
+          await api.deleteList(exact[0].id);
+          setListsVersion((version) => version + 1);
+          setNotice(`Deleted “${exact[0].title}”.`);
+          if (route?.kind === "list" && route.listId === exact[0].id) openRoute({ kind: "lists" });
+        }).catch((reason: unknown) => fail(reason, "Could not delete the list."));
+        return;
+      case "order":
+      case "verify":
+        if (route?.kind !== "list") setError("Open a list first.");
+        else sendListCommand(command);
+        return;
+      case "read-status": {
+        if (route?.kind === "list") {
+          sendListCommand(command);
+          return;
+        }
+        const paperId = selectedIdRef.current;
+        if (paperId === null) {
+          setError("Open a paper, or select an item on a list, first.");
+          return;
+        }
+        void api.paperWork(paperId).then(async (found) => {
+          if (found.work === null) {
+            setError("This paper is not linked to a Work yet, so it has no reading status. Open Sources (L) to link it.");
+            return;
+          }
+          await api.setReadingState(found.work.id, command.status);
+          setNotice(`Marked ${command.status}.`);
+          window.dispatchEvent(new CustomEvent(LISTS_CHANGED_EVENT));
+        }).catch((reason: unknown) => fail(reason, "Could not set the reading status."));
+        return;
+      }
+    }
+  }, [openList, openRoute, startGeneration]);
+
   const scan = useCallback((): void => {
     setNotice("Scanning the local vault…");
     void api
@@ -567,6 +901,12 @@ export function App() {
   }, []);
 
   const executeCommand = useCallback((rawCommand: string): void => {
+    const listCommand = parseAppCommand(rawCommand);
+    if (listCommand !== null) {
+      setCommandOpen(false);
+      runListCommand(listCommand);
+      return;
+    }
     const [name = "", argument, ...extra] = rawCommand.trim().toLocaleLowerCase().split(/\s+/u);
     setCommandOpen(false);
     if (extra.length > 0) {
@@ -612,6 +952,9 @@ export function App() {
       case "references":
         setReferenceSeed(null);
         setToolsTab(name);
+        break;
+      case "review":
+        setReviewOpen(true);
         break;
       case "import":
         setImportOpen(true);
@@ -660,16 +1003,23 @@ export function App() {
       case "help":
         setPanel("help");
         break;
+      case "grade":
+        // The next paper in the grading queue after this one; the reader enters grading on arrival.
+        void gradesApi.next(selectedId ?? undefined).then((next) => {
+          if (next === null) setError("Grading queue exhausted: every queued paper is complete.");
+          else openGradingPaper(next.paper_id);
+        }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not find the next paper to grade"));
+        break;
       default:
         setError(`Unknown command :${name}`);
     }
-  }, [analyze, openGlossary, openHome, provider, refreshComponent, refreshQueue, scan, selectedId]);
+  }, [analyze, openGlossary, openGradingPaper, openHome, provider, refreshComponent, refreshQueue, runListCommand, scan, selectedId]);
 
   useTabPhase({
     nativeTab: home,
     // The switcher and the command menu read Tab themselves; everywhere else
     // Tab steps through the reading phases of the current paper.
-    overlayHandlesTab: home || importOpen || switcherOpen || commandOpen || queueOpen || sourceQuestion !== null || experimentOpen || toolsTab !== null || paperView?.analysis == null || (panel === "digest" && view === "overview"),
+    overlayHandlesTab: home || importOpen || listOverlay || switcherOpen || commandOpen || queueOpen || sourceQuestion !== null || experimentOpen || reviewOpen || toolsTab !== null || paperView?.analysis == null || (panel === "digest" && view === "overview"),
     onCycle: (delta) => {
       setQueueOpen(false);
       cycleView(delta);
@@ -678,17 +1028,30 @@ export function App() {
 
   useGlobalKeys({
     enabled:
-      !home && panel === null && sourceQuestion === null && view !== "glossary" && view !== "sources" && !importOpen && !switcherOpen && !commandOpen && !queueOpen && !experimentOpen && toolsTab === null,
-    activeIndex: activeSection,
-    itemCount: sections.length,
+      !home && !listOverlay && panel === null && sourceQuestion === null && view !== "glossary" && view !== "sources" && !importOpen && !switcherOpen && !commandOpen && !queueOpen && !experimentOpen && !reviewOpen && toolsTab === null,
+    activeIndex: overviewMode === "outline" && view === "overview" ? activeOutline : activeSection,
+    itemCount: overviewMode === "outline" && view === "overview" ? outline.length : sections.length,
     view,
     textMode,
-    onMove: setActiveSection,
+    overviewMode: view === "overview" ? overviewMode : "units",
+    onMove: overviewMode === "outline" && view === "overview" ? setActiveOutline : setActiveSection,
     onOpen: () => {
-      if (selectedSection !== null) openSection(selectedSection, activeSection);
+      if (overviewMode === "outline" && view === "overview") openOutlineEntry(activeOutline);
+      else if (selectedSection !== null) openSection(selectedSection, activeSection);
     },
-    onDigest: () => selectedSection !== null && openSection(selectedSection, activeSection),
-    onGloss: () => paperView?.analysis != null && openGlossary(),
+    onDigest: () => {
+      if (overviewMode === "outline" && view === "overview") openOutlineEntry(activeOutline);
+      else if (selectedSection !== null) openSection(selectedSection, activeSection);
+    },
+    onToggleOverviewMode: () => {
+      if (outline.length === 0) {
+        setNotice("This paper prints no headings, so there is no outline to show.");
+        return;
+      }
+      setMarkMode(false);
+      setOverviewMode((mode) => mode === "outline" ? "units" : "outline");
+    },
+    onGloss: () => Date.now() >= suppressGlossUntil.current && paperView?.analysis != null && openGlossary(),
     onHelp: () => setPanel("help"),
     onLiterature: () => { if (selectedId !== null) { setPanel(null); setView("sources"); } },
     onSearch: () => {
@@ -725,7 +1088,7 @@ export function App() {
     onInvert: () => setDarkInk((value) => !value),
     onToggleAiHighlights: () => setShowAiHighlights((value) => !value),
     onToggleUserHighlights: () => setShowUserHighlights((value) => !value),
-    onToggleMarkMode: () => setMarkMode((value) => !value),
+    onToggleMarkMode: () => { if (overviewMode === "units") setMarkMode((value) => !value); },
     onZoom: (delta) => setPdfZoom((value) => Math.max(0.5, Math.min(2.5, value + delta))),
     onScroll: scrollMarkdown,
     onScrollTo: scrollMarkdownTo,
@@ -917,6 +1280,7 @@ export function App() {
     // Start each reading context at its fitted size.
     setPdfZoom(1);
   }, [readingPdf, sectionFocused, selectedId]);
+  const listPageKeys = !importOpen && !switcherOpen && !commandOpen && !queueOpen && panel === null && !experimentOpen && toolsTab === null && !listOverlay;
   const toolbarVisible = !readingPdf || toolbarPinned || toolbarPeek;
   useLayoutEffect(() => {
     const header = topbarRef.current;
@@ -949,9 +1313,11 @@ export function App() {
     const onReaderKey = (event: KeyboardEvent) => {
       if (document.querySelector(".import-pdf-dialog") !== null) return;
       if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (document.querySelector("[data-list-overlay]") !== null) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest(".notes-panel") != null) return;
-      if (document.querySelector('.pdf-reader[data-link-hints="true"]') !== null) return;
+      if (document.querySelector('.pdf-reader[data-link-hints="true"], .pdf-reader[data-object-grading="true"]') !== null) return;
+      if (reviewOpen && event.key !== "Escape" && event.key !== "q") return;
       if (event.key === "/" && !isEditableTarget(event.target) && !home && !readingPdf && panel === null && !commandOpen && !switcherOpen && !queueOpen && !experimentOpen && toolsTab === null) {
         event.preventDefault(); event.stopImmediatePropagation(); pendingSourceSearch.current = true; setTextMode("pdf"); setView("text"); return;
       }
@@ -982,6 +1348,11 @@ export function App() {
         setView("text");
       };
       else if (experimentOpen) close = () => setExperimentOpen(false);
+      else if (reviewOpen) close = () => {
+        // The panel may first close its issue form or leave a text field.
+        const node = document.querySelector(".review-panel");
+        if (node === null || node.dispatchEvent(new CustomEvent("review-quit", { cancelable: true }))) setReviewOpen(false);
+      };
       else if (toolsTab !== null) close = () => setToolsTab(null);
       else if (panel === "help") close = () => setPanel(null);
       else {
@@ -1008,7 +1379,7 @@ export function App() {
     window.addEventListener("keydown", onReaderKey, true);
     return () => window.removeEventListener("keydown", onReaderKey, true);
   }, [analysis, closeSection, commandOpen, experimentOpen, home, markMode, notesOpen, openHome, openNotes, panel,
-    queueOpen, readingPdf, requestNotesClose, sectionFocused, selectedId, sourceQuestion, switcherOpen, toolsTab, view]);
+    queueOpen, readingPdf, requestNotesClose, reviewOpen, sectionFocused, selectedId, sourceQuestion, switcherOpen, toolsTab, view]);
 
   return (
     <div className={`app-shell ${home ? "is-home" : ""} ${notesOpen ? "has-notes" : ""} ${readingPdf ? "is-reading" : ""} ${sectionFocused ? "has-section-focus" : ""}`} style={{ "--topbar-height": `${topbarHeight}px` } as CSSProperties}>
@@ -1120,27 +1491,46 @@ export function App() {
         </header>
 
         <main className="main-stage" ref={mainStageRef} tabIndex={-1} inert={sectionFocused} aria-hidden={sectionFocused || undefined}>
-          {loading && (
+          {loading && appRoute === null && (
             <div className="center-state"><span className="loader large" /><p>Opening the vault…</p></div>
           )}
-          {!loading && home && <HomePage papers={library?.papers ?? []}
+          {home && appRoute?.kind === "lists" && <ListsPage
+            keyboardEnabled={listPageKeys} onOpenList={(id) => openList(id)} onHome={() => openHome()}
+            reloadToken={listsVersion} onNotice={setNotice} onError={setError} />}
+          {home && appRoute?.kind === "list" && <ListPage
+            key={appRoute.listId} listId={appRoute.listId} view={appRoute.view} keyboardEnabled={listPageKeys}
+            reloadToken={listsVersion}
+            onView={(next) => openRoute({ kind: "list", listId: appRoute.listId, view: next }, "replace")}
+            onBack={() => openRoute({ kind: "lists" })}
+            onOpenPaper={(id) => selectPaper(id)} />}
+          {home && appRoute?.kind === "history" && <HistoryPage
+            keyboardEnabled={listPageKeys} papers={library?.papers ?? []} onOpenPaper={openAtPosition}
+            onOpenList={(id) => openList(id)} onAddToList={setPickerTarget} onNotice={setNotice} onError={setError} />}
+          {!loading && home && appRoute === null && <HomePage papers={library?.papers ?? []}
             darkInk={darkInk} onToggleInk={() => setDarkInk((value) => !value)}
             query={homeQuery} onQuery={setHomeQuery} onSelect={selectPaper} activeId={homeActiveId} onActive={setHomeActiveId}
-            keyboardEnabled={!importOpen && !switcherOpen && !commandOpen && !queueOpen && panel === null && !experimentOpen && toolsTab === null}
+            keyboardEnabled={!importOpen && !switcherOpen && !commandOpen && !queueOpen && panel === null && !experimentOpen && !reviewOpen && toolsTab === null}
             onImport={() => setImportOpen(true)} onUpload={uploadPdf} directories={library?.directories ?? []}
             onAddDirectory={addLibraryDirectory} onRemoveDirectory={removeLibraryDirectory} />}
           {!loading && !home && paperView === null && <div className="center-state"><span className="loader large" /><p>Opening paper…</p></div>}
           {!home && currentPaper !== null && paperView !== null && (
             <>
-              {view === "abstract" && <PaperHeading metadata={currentPaper.metadata} />}
+              {view === "abstract" && <PaperHeading
+                metadata={currentPaper.metadata}
+                memberships={memberships}
+                onOpenList={(id) => openList(id)}
+                onMembership={() => setMembershipTarget({ paperId: currentPaper.id, title: currentPaper.metadata.title })}
+              />}
 
               {view === "abstract" && analysis !== null ? (
                 <AbstractView
                   analysis={analysis}
+                  paperId={selectedId}
                   abstractPage={abstractPage}
                   onRefresh={refreshComponent}
                   refreshing={refreshingComponent}
                   onOpenPage={openPage}
+                  onOpenPaper={(id) => selectPaper(id)}
                   onContinue={() => setView("overview")}
                 />
               ) : view === "overview" && analysis !== null ? (
@@ -1148,6 +1538,11 @@ export function App() {
                   analysis={analysis}
                   activeIndex={activeSection}
                   onOpen={openSection}
+                  mode={overviewMode}
+                  onMode={(mode) => { setMarkMode(false); setOverviewMode(mode); }}
+                  activeOutline={activeOutline}
+                  onOpenOutline={openOutlineEntry}
+                  onOpenPage={openPage}
                   sourceUrl={api.source(selectedId)}
                   paperTitle={currentPaper.metadata.title}
                   paperMap={paperMap}
@@ -1198,12 +1593,13 @@ export function App() {
                       zoom={pdfZoom}
                       darkInk={darkInk}
                       spread={pdfSpread}
-                      keyboardEnabled={panel === null && sourceQuestion === null && !importOpen && !switcherOpen && !commandOpen && !queueOpen && !experimentOpen && toolsTab === null}
+                      keyboardEnabled={!listOverlay && panel === null && sourceQuestion === null && !importOpen && !switcherOpen && !commandOpen && !queueOpen && !experimentOpen && !reviewOpen && toolsTab === null}
                       onZoom={(delta) => setPdfZoom((value) => Math.max(.5, Math.min(2.5, value + delta)))}
+                      onOpenPaper={openGradingPaper}
                       onPage={setPdfPage}
                       onPageCount={setPdfPages}
                       sourceFocus={sourceFocus !== null && sourceFocus.paperId === selectedId ? sourceFocus : undefined}
-                      onGloss={() => paperView.analysis != null && openGlossary()}
+                      onGloss={() => Date.now() >= suppressGlossUntil.current && paperView.analysis != null && openGlossary()}
                       onToggleInk={() => setDarkInk((value) => !value)}
                       onToggleSpread={() => setPdfSpread((spread) => !spread)}
                       onClarifySelection={clarifySentence}
@@ -1225,12 +1621,12 @@ export function App() {
         <SectionFocus key={`${currentPaper.id}:${selectedSection.id}`} url={api.source(currentPaper.id)} title={currentPaper.metadata.title}
           toolbarVisible={toolbarVisible}
           analysis={analysis} section={selectedSection} index={activeSection} paperMap={paperMap} darkInk={darkInk}
-          keyboardEnabled={!importOpen && !switcherOpen && !commandOpen && !queueOpen && !experimentOpen && toolsTab === null && sourceQuestion === null}
+          keyboardEnabled={!listOverlay && !importOpen && !switcherOpen && !commandOpen && !queueOpen && !experimentOpen && !reviewOpen && toolsTab === null && sourceQuestion === null}
           snapshots={pageSnapshots} onToggleInk={() => setDarkInk((value) => !value)} onSection={openSection} onClose={closeSection}
           onFullPaper={openPage} onClarify={clarifySentence}
           onSaveReference={(text, page) => { setReferenceSeed({ text, page }); setToolsTab("references"); }}
           digest={(onPage, keyboardEnabled, navigation) => <DigestPanel key={`${selectedSection.id}:${clarifySeed}`} navigation={navigation}
-            section={selectedSection} claims={relatedClaims} initialSelection={clarifySeed} keyboardEnabled={keyboardEnabled && !commandOpen && !queueOpen && !experimentOpen && toolsTab === null}
+            section={selectedSection} claims={relatedClaims} initialSelection={clarifySeed} keyboardEnabled={keyboardEnabled && !commandOpen && !queueOpen && !experimentOpen && !reviewOpen && toolsTab === null}
             onClose={closeSection} onGloss={openGlossary} onOpenPage={onPage} onClarify={clarify} />}
         />
       ) : panel === "digest" && selectedSection !== null ? (
@@ -1253,6 +1649,27 @@ export function App() {
       )}
       {commandOpen && (
         <CommandMenu onClose={() => setCommandOpen(false)} onExecute={executeCommand} />
+      )}
+      {pickerTarget !== null && (
+        <ListPicker
+          target={pickerTarget}
+          onClose={() => setPickerTarget(null)}
+          onDone={(message) => {
+            setPickerTarget(null);
+            setNotice(message);
+          }}
+        />
+      )}
+      {membershipTarget !== null && (
+        <ListMembership
+          target={membershipTarget}
+          onClose={() => setMembershipTarget(null)}
+          onOpenList={(id) => openList(id)}
+          onChanged={() => setMembershipsVersion((version) => version + 1)}
+        />
+      )}
+      {generation.run !== null && (
+        <GenerationStrip run={generation.run} onOpenList={(id) => { generation.dismiss(); openList(id); }} onDismiss={generation.dismiss} />
       )}
       {queueOpen && (
         <QueuePanel
@@ -1279,6 +1696,9 @@ export function App() {
           provider={provider}
           onClose={() => setExperimentOpen(false)}
         />
+      )}
+      {reviewOpen && (
+        <ReviewPanel key={selectedId ?? "home"} paperId={selectedId} onClose={() => setReviewOpen(false)} onOpenPaper={(id) => selectPaper(id)} />
       )}
 
       {toolsTab !== null && selectedId !== null && (

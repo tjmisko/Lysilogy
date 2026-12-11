@@ -8,6 +8,8 @@ import { inclusiveSourceSpan, moveSourceCursor, moveSourceLine, sourceCursor, so
 import { resolveSourceMarks, type SourceMark } from "../lib/sourceGeometry";
 import { cursorDocument, cursorTextDocument, cursorBlock, cursorCopyText, cursorGrapheme, cursorLine, cursorSelection, moveCursorScreen, originalCursor, virtualCursor } from "../lib/cursorDocument";
 import { visiblePdfPage } from "../lib/pdfViewport";
+import { clipText } from "../lib/historyCapture";
+import { recordHistory } from "../hooks/useHistoryCapture";
 import "./PdfSourceTools.css";
 
 export type { SourceMark } from "../lib/sourceGeometry";
@@ -88,6 +90,15 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     }).finally(() => { request.current = null; });
     return request.current;
   }, [url]);
+
+  /** Revalidate an index already in use, e.g. once better figure regions exist.
+   * Cursor and Visual modes keep their index until they close. */
+  const refreshIndex = useCallback(() => {
+    if (readyIndex.current === null || cursorMode || visual !== null) return;
+    void loadReadingIndex(url, { priority: "background", revalidate: true }).then((data) => {
+      if (mounted.current && data !== readyIndex.current) { readyIndex.current = data; setIndex(data); }
+    }).catch(() => { /* The current index stays in use. */ });
+  }, [cursorMode, url, visual]);
 
   useEffect(() => {
     if (!prefetchReady) return;
@@ -175,6 +186,7 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     setError(""); setMessage(""); setVisual(null); setPendingObject(null); setYankPending(false);
     if (pattern.length === 0) { setMatches([]); setBusy(false); return; }
     if (pattern.length > 2000) { setError("Keep the pattern below 2,000 characters."); return; }
+    recordHistory({ kind: "search_run", detail: { query: clipText(pattern) } });
     setBusy(true);
     void loadIndex().then((data) => {
       if (!mounted.current || generation.current !== nextGeneration) return;
@@ -572,5 +584,5 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     {index !== null && index.gaps.length > 0 && <p className="pdf-source-gap">Search incomplete: {index.gaps.map((gap) => `p. ${gap.page}: ${gap.reason}`).join("; ")}</p>}
     {manualCopy !== null && <textarea aria-label="Text to copy manually" value={manualCopy} readOnly onFocus={(event) => event.target.select()} autoFocus />}
   </div> : null;
-  return { panel, marks, index, loadIndex, onKey, pointerCursor, quit, cursorMode, lineNumberMode, localMode: panel !== null, visualMode: visual !== null };
+  return { panel, marks, index, loadIndex, refreshIndex, onKey, pointerCursor, quit, cursorMode, lineNumberMode, localMode: panel !== null, visualMode: visual !== null };
 }
