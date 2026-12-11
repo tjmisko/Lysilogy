@@ -99,6 +99,24 @@ async fn file_hash(path: &Path, limit: u64) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+/// Whether `mutool` is on `PATH`. Without it graphics evidence adds nothing.
+#[must_use]
+pub fn tool_available() -> bool {
+    program_path().is_some()
+}
+
+/// Graphics derivation only runs in the background: lower its children's CPU
+/// priority where `nice` exists so reading stays responsive.
+pub(super) fn background_command(program: &Path) -> Command {
+    #[cfg(unix)]
+    if Path::new("/usr/bin/nice").is_file() {
+        let mut command = Command::new("/usr/bin/nice");
+        command.args(["-n", "10"]).arg(program);
+        return command;
+    }
+    Command::new(program)
+}
+
 fn program_path() -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
@@ -437,7 +455,7 @@ async fn supplement_mask(
 }
 
 fn trace_command(program: &Path, source: &Path, page: u32) -> Command {
-    let mut command = Command::new(program);
+    let mut command = background_command(program);
     command
         .args([
             "draw",
