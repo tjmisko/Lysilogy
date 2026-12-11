@@ -222,6 +222,15 @@ impl JobTracker {
         .await
     }
 
+    /// True while any analysis run is queued or running.
+    pub async fn any_active(&self) -> bool {
+        self.jobs
+            .read()
+            .await
+            .values()
+            .any(|job| job.status.is_active())
+    }
+
     pub async fn queue(&self) -> Result<ProcessingQueue> {
         let mut jobs = self.jobs.read().await.values().cloned().collect::<Vec<_>>();
         jobs.sort_by(|left, right| {

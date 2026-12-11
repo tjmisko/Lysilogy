@@ -588,6 +588,7 @@ async fn run(cli: Cli) -> Result<()> {
         .with_notes_root(&cli.notes)
         .with_vimrc(config.vim.vimrc)
         .with_analysis_config(config.analysis)
+        .with_objects_config(config.objects)
         .with_notes_template(config.notes)?;
     let skip_fields = matches!(
         cli.command,
@@ -1524,6 +1525,9 @@ async fn serve(state: AppState, bind: SocketAddr, web: &std::path::Path) -> Resu
     let frontend = web.is_dir().then_some(web);
     if frontend.is_none() {
         tracing::warn!(path = %web.display(), "frontend build not found; serving API only");
+    }
+    if state.start_idle_backfill() {
+        tracing::info!("idle figure-graphics backfill is on");
     }
     let router = build_router(state, frontend);
     let listener = tokio::net::TcpListener::bind(bind)

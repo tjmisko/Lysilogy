@@ -101,6 +101,7 @@ pub struct AppState {
     tools_extract: Arc<Mutex<()>>,
     reading_indexes: source_index::IndexJobs,
     object_jobs: objects::ObjectJobs,
+    object_backfill: objects::Backfill,
     frontend_root: Option<Arc<PathBuf>>,
     /// The model pass that fills missing authors and years whenever local
     /// evidence runs. `None` skips it.
@@ -219,6 +220,7 @@ impl AppState {
             tools_extract: Arc::new(Mutex::new(())),
             reading_indexes: source_index::IndexJobs::default(),
             object_jobs: objects::ObjectJobs::default(),
+            object_backfill: objects::Backfill::new(false),
             graph: None,
             literature: crate::literature::LiteratureClient::from_environment()?,
             literature_jobs: literature::LiteratureJobs::default(),
@@ -235,6 +237,14 @@ impl AppState {
     #[must_use]
     pub fn with_analysis_config(mut self, settings: crate::config::AnalysisConfig) -> Self {
         self.analysis = self.analysis.with_settings(settings);
+        self
+    }
+
+    /// Paper-object settings: whether the library-wide idle backfill may run.
+    /// It starts only when [`AppState::start_idle_backfill`] is called.
+    #[must_use]
+    pub fn with_objects_config(mut self, settings: crate::config::ObjectsConfig) -> Self {
+        self.object_backfill = objects::Backfill::new(settings.idle_backfill);
         self
     }
 
