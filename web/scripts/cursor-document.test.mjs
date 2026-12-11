@@ -89,3 +89,18 @@ test('line gutters stay flush across indents and bullets, with independent page 
   assert.equal(figure.gutter,undefined);
   assert.equal(second.gutter,66);
 });
+
+test('should keep the caption in the cursor block when the detector region and spans cover only the figure body',()=>{
+  const {index,cells,table}=fixture();
+  // Schema 8 detectors bound the body: spans stop before the caption and the rect excludes it.
+  const body={x_min:42,x_max:400,y_min:125,y_max:145};
+  index.figures[0]={...index.figures[0],spans:[{start:cells.start,end:cells.end}],rect:body,region_source:'detector'};
+  const doc=cursorDocument(index);
+  const at=virtualCursor(doc,cells.start);
+  assert.equal(virtualCursor(doc,table.start),at,'searching a caption word must land on the same block');
+  const block=cursorBlock(doc,at);
+  assert.equal(block?.id,'table-5');
+  assert.ok(block.rect.y_max>=172,'the block highlight must reach the caption below the body');
+  assert.equal(cursorCopyText(doc,cursorGrapheme(doc,at),'https://example.test/source'),
+    'Table 5. Evaluation results.\n\n[Table 5 · p. 1](https://example.test/source#page=1)');
+});

@@ -32,8 +32,9 @@ export function cursorDocument(source: ReadingIndex): CursorDocument {
     const captionTokens=tokensInSpan(source,{start:figure.start,end:figure.end});
     const caption=captionTokens.flatMap(t=>t.rects).reduce<TextRect|null>((box,rect)=>box===null?rect:union(box,rect),null);
     if(caption===null)continue;
-    const rect=figure.rect??caption;
-    const members=figure.spans?.length ? tokensInSpan(source,figure) : source.tokens.filter(token=>token.page===figure.page && (overlaps(token,figure)
+    // A detector region may bound only the figure body; the block also covers its caption.
+    const rect=figure.rect===null?caption:union(figure.rect,caption);
+    const members=figure.spans?.length ? [...new Set([...tokensInSpan(source,figure),...captionTokens])] : source.tokens.filter(token=>token.page===figure.page && (overlaps(token,figure)
       || !body.some(span=>overlaps(span,token)) && token.rects.every(box=>box.x_min>=rect.x_min-1&&box.x_max<=rect.x_max+1&&box.y_min>=rect.y_min-1&&box.y_max<=rect.y_max+1)));
     if(members.length===0)continue;
     blocks.push({...compact(source,members),id:figure.id,label:figure.label,caption:figure.caption,page:figure.page,rect,
