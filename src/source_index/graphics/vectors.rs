@@ -62,7 +62,7 @@ impl VectorPageEvidence {
 #[must_use]
 pub fn command(runtime: &MaskRuntime, program: &Path, source: &Path, page: u32) -> Command {
     // Reuse the already hashed Linux resource wrapper; no script or shell runs.
-    let mut command = Command::new(&runtime.wrapper_path);
+    let mut command = super::background_command(&runtime.wrapper_path);
     command
         .args([
             "--as=805306368:805306368",
@@ -281,9 +281,18 @@ mod tests {
             Path::new("/source.pdf"),
             3,
         );
-        assert_eq!(command.as_std().get_program(), "/trusted/prlimit");
+        // Background graphics run under `nice` where it exists; the pinned
+        // wrapper and its limits follow unchanged.
+        let mut argv = std::iter::once(command.as_std().get_program())
+            .chain(command.as_std().get_args())
+            .collect::<Vec<_>>();
+        if argv[0] == "/usr/bin/nice" {
+            assert_eq!(argv[1..3], ["-n", "10"]);
+            argv.drain(..3);
+        }
+        assert_eq!(argv[0], "/trusted/prlimit");
         assert_eq!(
-            command.as_std().get_args().collect::<Vec<_>>(),
+            argv[1..],
             [
                 "--as=805306368:805306368",
                 "--cpu=5:5",

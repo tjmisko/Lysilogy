@@ -65,7 +65,8 @@ export function SectionFigures({ url, section, pages, darkInk, onFullPaper }: { 
   const trigger = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    void fetch(readingIndexUrl(url), { signal: controller.signal }).then(async (response) => {
+    // Revalidate: figure regions improve once background graphics finish.
+    void fetch(readingIndexUrl(url), { signal: controller.signal, cache: "no-cache" }).then(async (response) => {
       if (!response.ok) throw new Error("Figure references unavailable");
       const data = await response.json() as ReadingIndex;
       if (!Array.isArray(data.figures)) throw new Error("Figure references unavailable");

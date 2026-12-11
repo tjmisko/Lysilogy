@@ -15,6 +15,7 @@ mod labels;
 mod literature;
 mod neighbors;
 mod notes;
+mod objects;
 mod provenance;
 mod ramps;
 mod reader_tools;
@@ -99,6 +100,7 @@ pub struct AppState {
     tools_write: Arc<Mutex<()>>,
     tools_extract: Arc<Mutex<()>>,
     reading_indexes: source_index::IndexJobs,
+    object_jobs: objects::ObjectJobs,
     frontend_root: Option<Arc<PathBuf>>,
     /// The model pass that fills missing authors and years whenever local
     /// evidence runs. `None` skips it.
@@ -216,6 +218,7 @@ impl AppState {
             tools_write: Arc::new(Mutex::new(())),
             tools_extract: Arc::new(Mutex::new(())),
             reading_indexes: source_index::IndexJobs::default(),
+            object_jobs: objects::ObjectJobs::default(),
             graph: None,
             literature: crate::literature::LiteratureClient::from_environment()?,
             literature_jobs: literature::LiteratureJobs::default(),
@@ -2188,6 +2191,7 @@ pub fn build_router(mut state: AppState, frontend_directory: Option<&Path>) -> R
         .merge(curation::routes())
         .merge(labels::routes())
         .merge(source_index::routes())
+        .merge(objects::routes())
         .merge(notes::routes())
         .merge(vimrc::routes())
         .merge(review::routes())

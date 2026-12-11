@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
 };
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::io::AsyncReadExt;
 
 pub const SCRIPT: &str = include_str!("masks.js");
 const PIXELS: usize = 4_000_000;
@@ -64,7 +64,7 @@ pub async fn collect(
     let input = script
         .try_clone()
         .map_err(|error| Error::io("mask script handle", error))?;
-    let mut child = Command::new(&runtime.wrapper_path)
+    let mut child = super::background_command(&runtime.wrapper_path)
         .args([
             "--as=805306368:805306368",
             "--cpu=8:8",
