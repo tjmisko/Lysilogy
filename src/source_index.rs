@@ -6,6 +6,7 @@
 mod cache;
 mod command;
 mod figures;
+pub mod graphics;
 mod native;
 mod ocr;
 mod paragraphs;
@@ -26,9 +27,14 @@ use crate::{Error, Result, domain::TextRect};
 
 pub(crate) use command::bounded_command;
 
+pub use figures::{
+    DETECTOR_VERSION as FIGURE_DETECTOR_VERSION, find as detect_figures,
+    find_with_images as detect_figures_with_images,
+};
+
 pub use cache::{IndexDocument, load_cached, load_or_build, load_or_build_priority};
 
-pub const SCHEMA_VERSION: u16 = 7;
+pub const SCHEMA_VERSION: u16 = 8;
 const MAX_PAGES: usize = 400;
 const MAX_OCR_PAGES: usize = 12;
 const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
