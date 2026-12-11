@@ -33,7 +33,7 @@ impl AppState {
             .clone())
     }
 
-    async fn reading_index_document(
+    pub(super) async fn reading_index_document(
         &self,
         id: &PaperId,
         refresh: bool,
@@ -78,21 +78,32 @@ async fn reading_index(
         },
         None => options.priority,
     };
+    let id = parse_id(&id)?;
     let document = state
-        .reading_index_document(&parse_id(&id)?, options.refresh, priority)
+        .reading_index_document(&id, options.refresh, priority)
         .await?;
+    // Once the background graphics step has finished for this exact index,
+    // serve its figure regions; the etag changes so readers revalidate.
+    let graphics = crate::objects::load_ready(&state.store.paper_dir(&id), &id, &document).await;
+    let etag = graphics.as_ref().map_or_else(
+        || document.etag.clone(),
+        |artifact| graphics_etag(&document.etag, &artifact.figure_detector_generation),
+    );
     let unchanged = !options.refresh
         && headers.get_all(header::IF_NONE_MATCH).iter().any(|value| {
             value.to_str().is_ok_and(|value| {
                 value.split(',').any(|candidate| {
                     let candidate = candidate.trim();
-                    candidate == "*"
-                        || candidate.strip_prefix("W/").unwrap_or(candidate) == document.etag
+                    candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag
                 })
             })
         });
     let mut response = if unchanged {
         StatusCode::NOT_MODIFIED.into_response()
+    } else if let Some(artifact) = &graphics {
+        let mut index = document.index.clone();
+        index.figures = crate::objects::figures_with_graphics(&document, artifact);
+        Json(&index).into_response()
     } else {
         Json(&document.index).into_response()
     };
@@ -102,9 +113,17 @@ async fn reading_index(
     );
     response.headers_mut().insert(
         header::ETAG,
-        HeaderValue::from_str(&document.etag).map_err(|error| Error::Task(error.to_string()))?,
+        HeaderValue::from_str(&etag).map_err(|error| Error::Task(error.to_string()))?,
     );
     Ok(response)
+}
+
+/// `"<index>"` becomes `"<index>-g<graphics>"`: distinct per graphics result,
+/// and still recognisably derived from the index generation.
+fn graphics_etag(index_etag: &str, detector_generation: &str) -> String {
+    let index = index_etag.trim_matches('"');
+    let graphics = detector_generation.get(..16).unwrap_or(detector_generation);
+    format!("\"{index}-g{graphics}\"")
 }
 
 #[cfg(test)]
