@@ -588,6 +588,7 @@ async fn run(cli: Cli) -> Result<()> {
         .with_notes_root(&cli.notes)
         .with_vimrc(config.vim.vimrc)
         .with_analysis_config(config.analysis)
+        .with_objects_config(config.objects)
         .with_notes_template(config.notes)?;
     let skip_fields = matches!(
         cli.command,
@@ -620,11 +621,22 @@ async fn run(cli: Cli) -> Result<()> {
                 .filter(|paper| matches!(paper.status, ProcessingStatus::Ready))
                 .count();
             println!(
-                "Discovered {} PDFs in {} ({} analyzed).",
+                "Discovered {} papers in {} ({} analyzed).",
                 library.papers.len(),
                 library.name,
                 ready
             );
+            for paper in library
+                .papers
+                .iter()
+                .filter(|paper| !paper.duplicate_paths.is_empty())
+            {
+                println!(
+                    "Duplicate copies of {}: {}",
+                    paper.relative_path,
+                    paper.duplicate_paths.join("; ")
+                );
+            }
             Ok(())
         }
         Command::Audit { query, all, json } => {
@@ -1514,6 +1526,9 @@ async fn serve(state: AppState, bind: SocketAddr, web: &std::path::Path) -> Resu
     if frontend.is_none() {
         tracing::warn!(path = %web.display(), "frontend build not found; serving API only");
     }
+    if state.start_idle_backfill() {
+        tracing::info!("idle figure-graphics backfill is on");
+    }
     let router = build_router(state, frontend);
     let listener = tokio::net::TcpListener::bind(bind)
         .await
@@ -1731,9 +1746,12 @@ async fn resolve_lit_target(
         let root = tokio::fs::canonicalize(library)
             .await
             .map_err(|error| Error::io(library, error))?;
-        let id = PaperId::from_relative_path(&lit_target_relative_path(&root, &path)?);
-        state.paper(&id).await?;
-        return Ok(id);
+        let relative = lit_target_relative_path(&root, &path)?;
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        return state
+            .paper_id_for_path(&relative)
+            .await
+            .ok_or(Error::PaperNotFound(relative));
     }
     resolve_paper(state, text).await
 }

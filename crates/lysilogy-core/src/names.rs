@@ -1,4 +1,5 @@
-//! Pure helpers for author-name text.
+//! Pure helpers for author-name text. Structured parsing of one printed name,
+//! with blocking keys for candidate retrieval, lives in [`crate::person_name`].
 
 /// Family name of the first author in a free-text author list.
 ///

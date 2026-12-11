@@ -10,6 +10,7 @@ pub mod expansion;
 pub mod id;
 pub mod identifier;
 pub mod names;
+pub mod person_name;
 pub mod prominence;
 pub mod provenance;
 pub mod ramp;
@@ -30,6 +31,7 @@ pub use id::{
 };
 pub use identifier::{DetectedIdentifier, extract as extract_identifiers, front_matter};
 pub use names::first_author_family;
+pub use person_name::{ParsedName, parse_name};
 pub use prominence::{
     PROMINENCE_SIGNALS_VERSION, ProminenceComponents, ProminenceSignals, prominence_components,
     prominence_score,

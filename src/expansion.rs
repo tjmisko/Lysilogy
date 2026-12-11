@@ -6,7 +6,6 @@
 //! the local literature flow; every other Work runs the provider flow.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
 
 use chrono::{DateTime, Datelike, Utc};
 use lysilogy_core::{
@@ -157,12 +156,19 @@ impl AppState {
         let mut held: BTreeMap<WorkId, Vec<HeldPaper>> = BTreeMap::new();
         let catalog = self.catalog.read().await;
         for document in documents {
-            let paper_id = PaperId::from_relative_path(Path::new(&document.relative_path));
-            let Some(entry) = catalog.get(&paper_id) else {
+            let Some(paper_id) = catalog.id_for_path(&document.relative_path) else {
                 continue;
             };
-            held.entry(document.work_id).or_default().push(HeldPaper {
-                paper_id,
+            let Some(entry) = catalog.get(paper_id) else {
+                continue;
+            };
+            let papers = held.entry(document.work_id).or_default();
+            // Byte-identical copies are separate documents but one paper.
+            if papers.iter().any(|held| held.paper_id == *paper_id) {
+                continue;
+            }
+            papers.push(HeldPaper {
+                paper_id: paper_id.clone(),
                 title: entry.overview.metadata.title.clone(),
             });
         }
@@ -880,7 +886,7 @@ mod tests {
         .with_graph(graph.clone())
         .with_literature_client(LiteratureClient::new(transport));
         std::mem::forget((programs, library, data));
-        let paper_id = PaperId::from_relative_path(Path::new(&file_name));
+        let paper_id = PaperId::from_relative_path(std::path::Path::new(&file_name));
         Held {
             state,
             paper_id,

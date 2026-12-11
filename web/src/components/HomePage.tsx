@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import { spatialNeighbor, type Direction } from "../lib/spatialNavigation";
 import type { LibraryDirectory, PaperOverview } from "../types";
 import { authorSurnames } from "../lib/authors";
+import { copiesLabel, paperPaths } from "../lib/paperCopies";
 import { AddMenu } from "./AddMenu";
 import { PaperPreview } from "./PaperPreview";
 import "./HomePage.css";
@@ -229,6 +230,7 @@ export function HomePage({ papers, query, onQuery, activeId, onActive, onSelect,
           {layout !== "gallery" && <span className="paper-card-meta">
             <span className={`status-pip status-${paper.status.state}`} aria-hidden="true" />
             {paperStatus(paper)}{paper.metadata.page_count != null && <> · {paper.metadata.page_count} pages</>}
+            {copiesLabel(paper) && <span className="paper-card-copies" title={paperPaths(paper).join("\n")}> · {copiesLabel(paper)}</span>}
           </span>}
           {layout === "details" && <span className="paper-card-description">
             <span className="paper-card-description-label">{paper.author_abstract?.trim() ? "Abstract" : paper.one_line_summary?.trim() ? "Summary" : "No abstract available"}</span>

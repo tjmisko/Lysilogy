@@ -89,6 +89,15 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     return request.current;
   }, [url]);
 
+  /** Revalidate an index already in use, e.g. once better figure regions exist.
+   * Cursor and Visual modes keep their index until they close. */
+  const refreshIndex = useCallback(() => {
+    if (readyIndex.current === null || cursorMode || visual !== null) return;
+    void loadReadingIndex(url, { priority: "background", revalidate: true }).then((data) => {
+      if (mounted.current && data !== readyIndex.current) { readyIndex.current = data; setIndex(data); }
+    }).catch(() => { /* The current index stays in use. */ });
+  }, [cursorMode, url, visual]);
+
   useEffect(() => {
     if (!prefetchReady) return;
     const warm = () => { void loadIndex("background").catch(() => { /* Search can retry; background work stays quiet. */ }); };
@@ -572,5 +581,5 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     {index !== null && index.gaps.length > 0 && <p className="pdf-source-gap">Search incomplete: {index.gaps.map((gap) => `p. ${gap.page}: ${gap.reason}`).join("; ")}</p>}
     {manualCopy !== null && <textarea aria-label="Text to copy manually" value={manualCopy} readOnly onFocus={(event) => event.target.select()} autoFocus />}
   </div> : null;
-  return { panel, marks, index, loadIndex, onKey, pointerCursor, quit, cursorMode, lineNumberMode, localMode: panel !== null, visualMode: visual !== null };
+  return { panel, marks, index, loadIndex, refreshIndex, onKey, pointerCursor, quit, cursorMode, lineNumberMode, localMode: panel !== null, visualMode: visual !== null };
 }

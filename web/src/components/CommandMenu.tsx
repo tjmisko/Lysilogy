@@ -15,6 +15,7 @@ const COMMANDS = [
   ["review", "Grade this paper's output against the review rubric (F2)"],
   ["supercut", "Ask Lysilogos for a ten-paragraph or six-page cut"],
   ["references", "Save citations, find papers, and connect evidence"],
+  ["grade", "Grade the next queued paper’s figures and tables"],
   ["home", "Open the paper library home"],
   ["library", "Find a paper in the library"],
   ["import", "Import a PDF from a URL"],

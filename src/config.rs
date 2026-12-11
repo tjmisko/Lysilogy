@@ -10,6 +10,18 @@ pub struct AppConfig {
     pub notes: NoteTemplateConfig,
     pub vim: VimConfig,
     pub analysis: AnalysisConfig,
+    pub objects: ObjectsConfig,
+}
+
+/// Paper objects and their background graphics step.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ObjectsConfig {
+    /// Derive graphics-aware figure regions for every paper in the library
+    /// while the server is otherwise idle. Off by default: at roughly 2–50 s
+    /// of low-priority CPU per paper, a 10k-paper library takes about a day.
+    /// Opened papers and the grading queue are always processed.
+    pub idle_backfill: bool,
 }
 
 /// How the model reader runs a paper through the core pipeline.
@@ -167,12 +179,31 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn should_enable_idle_backfill_when_the_config_turns_it_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        tokio::fs::write(&path, br#"{"objects":{"idle_backfill":true}}"#)
+            .await
+            .unwrap();
+        let config = AppConfig::load(&path, true).await.unwrap();
+        assert!(config.objects.idle_backfill);
+        tokio::fs::write(&path, br#"{"objects":{"backfill":true}}"#)
+            .await
+            .unwrap();
+        assert!(
+            AppConfig::load(&path, true).await.is_err(),
+            "typos are rejected"
+        );
+    }
     #[tokio::test]
     async fn config_defaults_and_explicit_overrides_are_distinct() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let defaults = AppConfig::load(&path, false).await.unwrap();
         assert_eq!(defaults.notes.date_format, "YYYY-MM-DD");
+        assert!(!defaults.objects.idle_backfill, "idle backfill is opt-in");
         assert_eq!(defaults.notes.time_format, "HH:mm");
         assert_eq!(defaults.notes.tags, ["paper"]);
         assert_eq!(defaults.vim.vimrc, Path::new(".vimrc"));
