@@ -134,10 +134,12 @@ impl AppState {
         // worker, and every graphics child process is killed on drop.
         tokio::spawn(async move {
             loop {
-                let (id, priority) = state.object_jobs.next().await;
+                // Priority only orders the queue; the work itself always runs
+                // at background CPU priority.
+                let (id, _) = state.object_jobs.next().await;
                 let worker = state.clone();
                 let task_id = id.clone();
-                let outcome = tokio::spawn(async move { worker.derive(&task_id, priority).await })
+                let outcome = tokio::spawn(async move { worker.derive(&task_id).await })
                     .await
                     .unwrap_or_else(|error| {
                         (
@@ -155,16 +157,13 @@ impl AppState {
         });
     }
 
-    async fn derive(
-        &self,
-        id: &PaperId,
-        priority: ObjectsPriority,
-    ) -> (ObjectsPhase, Option<String>, Option<String>) {
-        let build = match priority {
-            ObjectsPriority::Interactive => BuildPriority::Interactive,
-            ObjectsPriority::Background => BuildPriority::Background,
-        };
-        let document = match self.reading_index_document(id, false, build).await {
+    async fn derive(&self, id: &PaperId) -> (ObjectsPhase, Option<String>, Option<String>) {
+        // The index build is shared with the reader, which promotes it to
+        // interactive if someone starts searching; graphics never do.
+        let document = match self
+            .reading_index_document(id, false, BuildPriority::Background)
+            .await
+        {
             Ok(document) => document,
             Err(error) => {
                 return (
@@ -377,19 +376,25 @@ async fn objects_status(
     ))
 }
 
-/// The reader calls this when a paper opens; it never waits for graphics.
+/// The reader calls this when a paper opens. It never waits for graphics and
+/// never forces a reading-index build: without a cached index the worker
+/// builds one at background priority before deriving.
 async fn derive_objects(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<PriorityQuery>,
 ) -> Result<Json<ObjectsState>> {
     let id = state.known_paper(&id).await?;
-    let document = state
-        .reading_index_document(&id, false, BuildPriority::Interactive)
-        .await?;
-    Ok(Json(
-        state.request_objects(&id, query.priority, &document).await,
-    ))
+    let source = state.source_path(&id).await?;
+    let cached = crate::source_index::load_cached(&source, &state.store.paper_dir(&id)).await?;
+    if let Some(document) = cached {
+        return Ok(Json(
+            state.request_objects(&id, query.priority, &document).await,
+        ));
+    }
+    let response = state.object_jobs.request(&id, query.priority, None).await;
+    state.ensure_object_worker().await;
+    Ok(Json(response))
 }
 
 async fn read_grades(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
