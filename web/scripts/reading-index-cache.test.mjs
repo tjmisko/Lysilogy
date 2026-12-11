@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFile } from 'node:fs/promises';
 import { createReadingIndexCache } from '../src/lib/readingIndexCache.ts';
 
 const index = (text='Source text') => ({schema_version:3,text,pages:[],tokens:[],objects:{word:[],WORD:[],sentence:[],paragraph:[]},figures:[],gaps:[]});
@@ -142,6 +143,20 @@ test('should accept the backend source index schema when it is version 7',async(
   // src/source_index.rs SCHEMA_VERSION; 7cc9ef1 bumped it without changing the JSON shape.
   const cache=createReadingIndexCache({fetcher:async()=>reply({...index(),schema_version:7})});
   assert.equal((await cache.load(url())).schema_version,7);
+});
+
+test('should accept the backend source index schema when it is version 8',async()=>{
+  // #147 bumped SCHEMA_VERSION to 8 and added the optional figure region_source field.
+  const cache=createReadingIndexCache({fetcher:async()=>reply({...index(),schema_version:8})});
+  assert.equal((await cache.load(url())).schema_version,8);
+});
+
+test('should accept the schema version the backend currently emits when src/source_index.rs changes it',async()=>{
+  const source=await readFile(new URL('../../src/source_index.rs',import.meta.url),'utf8');
+  const version=Number(source.match(/pub const SCHEMA_VERSION: u16 = (\d+);/)?.[1]);
+  assert.ok(Number.isInteger(version)&&version>0,'SCHEMA_VERSION must be readable from src/source_index.rs');
+  const cache=createReadingIndexCache({fetcher:async()=>reply({...index(),schema_version:version})});
+  assert.equal((await cache.load(url())).schema_version,version);
 });
 
 test('shared network timeout frees a hung request and ignores late stale completion',async()=>{
