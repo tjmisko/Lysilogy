@@ -108,6 +108,17 @@ pub struct Paragraph {
     pub spans: Vec<TextRange>,
 }
 
+/// A fallback region is provisional: later graphics evidence may replace it.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RegionSource {
+    /// The caption-region detector bounded the float itself.
+    Detector,
+    /// The detector found the caption but withheld a region; this is the region
+    /// the earlier caption-geometry detector draws.
+    CaptionFallback,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Figure {
     #[serde(default)]
@@ -123,6 +134,9 @@ pub struct Figure {
     pub spans: Vec<TextRange>,
     /// A conservative candidate region, not a verified image segmentation.
     pub rect: Option<TextRect>,
+    /// Which evidence drew `rect`; absent when there is no region.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_source: Option<RegionSource>,
     pub confidence: String,
     pub references: Vec<FigureReference>,
 }

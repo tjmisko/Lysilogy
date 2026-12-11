@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
 
-use super::{Figure, FigureReference, ReadingIndex, ReadingToken, TextRange, native::union};
+use super::{
+    Figure, FigureReference, ReadingIndex, ReadingToken, RegionSource, TextRange, native::union,
+};
+
+mod fallback;
 use crate::domain::TextRect;
 
 /// Changes to derived caption/region behavior invalidate objects, not native anchors.
@@ -21,9 +25,26 @@ pub fn find(index: &ReadingIndex) -> Vec<Figure> {
     find_with_images(index, &[])
 }
 
+/// Withheld detector regions fall back to the earlier caption-geometry region.
+#[must_use]
 pub fn find_with_images(
     index: &ReadingIndex,
     pages: &[super::graphics::PageGraphics],
+) -> Vec<Figure> {
+    detect(index, pages, Fallback::CaptionGeometry)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fallback {
+    CaptionGeometry,
+    #[cfg(test)]
+    Withhold,
+}
+
+fn detect(
+    index: &ReadingIndex,
+    pages: &[super::graphics::PageGraphics],
+    fallback: Fallback,
 ) -> Vec<Figure> {
     let mut figures = Vec::<Figure>::new();
     let captions = captions(index, pages);
@@ -42,6 +63,14 @@ pub fn find_with_images(
             .find(|page| page.page == candidate.page)
             .and_then(|page| vector_region(index, candidate, &captions, page, rect))
             .or(rect);
+        let (rect, region_source) = match rect {
+            Some(rect) => (Some(rect), Some(RegionSource::Detector)),
+            None if fallback == Fallback::CaptionGeometry => caption_fallback(index, candidate)
+                .map_or((None, None), |rect| {
+                    (Some(rect), Some(RegionSource::CaptionFallback))
+                }),
+            None => (None, None),
+        };
         figures.push(Figure {
             id: format!(
                 "{}-{}",
@@ -56,6 +85,7 @@ pub fn find_with_images(
             end: candidate.end,
             spans: rect.map_or_else(Vec::new, |r| member_spans(index, candidate.page, r)),
             rect,
+            region_source,
             confidence: "candidate".into(),
             references: Vec::new(),
         });
@@ -135,6 +165,21 @@ fn has_dot_leader(text: &str) -> bool {
     let without_page = trimmed.trim_end_matches(is_page).trim_end();
     trailing_dots(trimmed) >= 2
         || (without_page.len() != trimmed.len() && trailing_dots(without_page) >= 2)
+}
+
+// Only a caption this detector accepted can borrow the earlier region; the
+// fallback never resurrects a caption rejected as prose.
+fn caption_fallback(index: &ReadingIndex, candidate: &Caption<'_>) -> Option<TextRect> {
+    let paragraph = candidate.paragraph;
+    let text = tokens(index, paragraph.start, paragraph.end);
+    let caption = union(text.iter().flat_map(|token| token.rects.iter().copied()));
+    fallback::legacy_region(
+        index,
+        candidate.page,
+        paragraph.start,
+        caption,
+        candidate.kind == "Table",
+    )
 }
 
 fn captions<'a>(
@@ -1686,6 +1731,20 @@ fn repeated_grid_column(
 mod tests {
     use super::*;
     use crate::source_index::{Paragraph, Provenance, ReadingPage, TextObjects};
+
+    // These tests specify the detector's own decisions, so they shadow the
+    // public entry points with the fallback switched off. Fallback behavior is
+    // tested in `fallback_tests`.
+    fn find(index: &ReadingIndex) -> Vec<Figure> {
+        detect(index, &[], Fallback::Withhold)
+    }
+
+    fn find_with_images(
+        index: &ReadingIndex,
+        pages: &[super::super::graphics::PageGraphics],
+    ) -> Vec<Figure> {
+        detect(index, pages, Fallback::Withhold)
+    }
 
     // Independently specified native-coordinate fixtures; no paper artifacts.
     fn fixture(lines: &[(&str, &str, f32, f32)]) -> ReadingIndex {
@@ -3296,6 +3355,94 @@ mod tests {
         assert!(objects[0].rect.is_some());
         assert!(objects[1].rect.is_none());
         assert!(objects[1].spans.is_empty());
+    }
+
+    // Fallback tests call the public entry points (`super::find*`), which
+    // borrow the earlier caption-geometry region when the detector withholds one.
+
+    #[test]
+    fn should_use_the_caption_geometry_region_when_the_detector_withholds_one() {
+        let index = fixture(&[
+            ("Table 1: Scores.", "caption", 50.0, 100.0),
+            ("First 12.5", "float", 60.0, 130.0),
+            ("Second 25.0", "float", 60.0, 146.0),
+            ("Figure 1: Unobserved vector plot.", "caption", 50.0, 280.0),
+        ]);
+        assert!(
+            find(&index)[1].rect.is_none(),
+            "the detector itself withholds"
+        );
+        let objects = super::find(&index);
+        assert_eq!(objects[0].region_source, Some(RegionSource::Detector));
+        assert_eq!(
+            objects[1].region_source,
+            Some(RegionSource::CaptionFallback)
+        );
+        let rect = objects[1].rect.expect("fallback region");
+        // Bounded below the table caption above it and ending at its own caption.
+        assert!(rect.y_min >= 110.0, "{rect:?}");
+        assert!(rect.y_max <= 294.0, "{rect:?}");
+        assert!(rect.y_max - rect.y_min >= 35.0, "{rect:?}");
+    }
+
+    #[test]
+    fn should_not_resurrect_a_caption_when_the_detector_rejects_it_as_continuing_prose() {
+        let mut index = fixture(&[
+            (
+                "The training corpus was filtered for quality and deduplicated across sources",
+                "body",
+                40.0,
+                100.0,
+            ),
+            (
+                "before clips were segmented into fixed windows as summarized in",
+                "body",
+                40.0,
+                112.0,
+            ),
+            (
+                "Table 4. Our final dataset is 6.8M videos for a total of over 30k hours.",
+                "caption",
+                40.0,
+                124.0,
+            ),
+        ]);
+        // One two-line prose paragraph that runs straight into the label line.
+        let second = index.objects.paragraph.remove(1);
+        index.objects.paragraph[0].end = second.end;
+        // The earlier detector accepted any labelled "caption" paragraph.
+        assert_eq!(index.objects.paragraph[1].kind, "caption");
+        assert!(super::find(&index).is_empty());
+    }
+
+    #[test]
+    fn should_keep_the_detector_region_when_the_detector_bounds_the_float() {
+        let index = fixture(&[
+            ("Table 1: Scores.", "caption", 50.0, 100.0),
+            ("First 12.5", "float", 60.0, 130.0),
+            ("Second 25.0", "float", 60.0, 146.0),
+            ("Figure 1: Plot.", "caption", 50.0, 260.0),
+        ]);
+        let image = TextRect {
+            x_min: 50.0,
+            x_max: 200.0,
+            y_min: 162.0,
+            y_max: 220.0,
+        };
+        let graphics = super::super::graphics::PageGraphics {
+            page: 1,
+            status: "complete".into(),
+            trace_sha256: None,
+            unsupported_images: 0,
+            mask: None,
+            vectors: None,
+            images: vec![image],
+        };
+        let fallback = caption_fallback(&index, &captions(&index, &[])[1]);
+        assert!(fallback.is_some_and(|rect| rect != image));
+        let objects = super::find_with_images(&index, &[graphics]);
+        assert_eq!(objects[1].rect, Some(image));
+        assert_eq!(objects[1].region_source, Some(RegionSource::Detector));
     }
 
     #[test]
