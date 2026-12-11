@@ -14,9 +14,12 @@ async fn fixture(output: &serde_json::Value) -> (TempDir, AppState, PaperId, Pap
     let data = directory.path().join("data");
     tokio::fs::create_dir(&library).await.unwrap();
     for name in ["current.pdf", "cited.pdf"] {
-        tokio::fs::write(library.join(name), b"unused: extraction is cached")
-            .await
-            .unwrap();
+        tokio::fs::write(
+            library.join(name),
+            format!("unused: extraction is cached for {name}"),
+        )
+        .await
+        .unwrap();
     }
     let command = directory.path().join("reader-stub");
     let output = serde_json::to_string(output)

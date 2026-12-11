@@ -3,7 +3,10 @@ use std::{fmt, path::Path};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// Stable, path-derived identifier that does not expose a source path to clients.
+/// Paper identifier that does not expose a source path to clients.
+///
+/// It is derived from the path where the paper was first seen and then follows
+/// its content: moves, renames and byte-identical copies keep it (see `library`).
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PaperId(String);
@@ -21,6 +24,20 @@ impl PaperId {
                 (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
             });
         Self(format!("{digest:016x}"))
+    }
+
+    /// A fresh identity for content first seen at `path` when the path-derived ID
+    /// is already taken, e.g. by the PDF that used to live there.
+    #[must_use]
+    pub(crate) fn for_revision(path: &str, content_hash: &str, sequence: u64) -> Self {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        digest.update(b"lysilogy-paper-identity-v1\0");
+        digest.update(path.as_bytes());
+        digest.update(b"\0");
+        digest.update(content_hash.as_bytes());
+        digest.update(sequence.to_le_bytes());
+        Self(format!("{:x}", digest.finalize())[..16].to_owned())
     }
 
     #[must_use]
@@ -64,6 +81,12 @@ pub struct PaperOverview {
     pub id: PaperId,
     pub metadata: PaperMetadata,
     pub relative_path: String,
+    /// SHA-256 of the PDF bytes; absent only for overviews built outside a scan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+    /// Other current paths holding byte-identical copies of this PDF.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duplicate_paths: Vec<String>,
     pub status: ProcessingStatus,
     pub analyzed_at: Option<DateTime<Utc>>,
     pub one_line_summary: Option<String>,

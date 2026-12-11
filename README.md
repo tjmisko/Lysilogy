@@ -105,8 +105,14 @@ cargo run -- --library /path/to/Articles --data /path/to/lysilogy-data serve
 
 ## Mapping the vault
 
-Discovery is recursive and incremental. Paper IDs are derived from paths and stay stable; generated
-material never lands inside the source vault.
+Discovery is recursive and incremental; generated material never lands inside the source vault.
+A paper's ID follows its content. It starts as an ID derived from the path the PDF was first seen
+at and stays with the PDF when it is renamed or moved, including between library folders, so its
+analysis, highlights and notes stay attached. Byte-identical copies are one paper: it is listed
+once and its other paths are shown as copies. New bytes at a path (an edited or replaced PDF) are a
+new paper; putting the original bytes back restores the original. `paper-identity.json` in the data
+root records which content owns which ID; hashes are cached by size, modification time, inode and
+change time, so rescans hash only new or changed files.
 
 ```sh
 # Inventory the vault
@@ -430,6 +436,7 @@ Everything generated lives beneath the data root:
 
 ```text
 .lysilogy/
+├── paper-identity.json          # canonical content-hash → paper ID record and hash cache
 └── papers/
     └── <stable-paper-id>/
         ├── source.txt           # UTF-8 extraction, form-feed page boundaries

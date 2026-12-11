@@ -26,6 +26,10 @@ export type PaperOverview = {
   id: string;
   metadata: PaperMetadata;
   relative_path: string;
+  /** SHA-256 of the PDF bytes. */
+  content_hash?: string;
+  /** Other paths holding byte-identical copies; the paper is listed once. */
+  duplicate_paths?: string[];
   status: ProcessingStatus;
   analyzed_at: string | null;
   one_line_summary: string | null;
