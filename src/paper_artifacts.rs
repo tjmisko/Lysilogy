@@ -304,12 +304,19 @@ mod tests {
             "eval/review/rubric.json".to_owned(),
             std::fs::read_to_string(root.join("eval/review/rubric.json")).expect("rubric"),
         )];
-        for entry in std::fs::read_dir(root.join("prompts")).expect("prompts") {
-            let path = entry.expect("entry").path();
-            texts.push((
-                path.display().to_string(),
-                std::fs::read_to_string(&path).expect("prompt"),
-            ));
+        let mut prompt_dirs = vec![root.join("prompts")];
+        while let Some(dir) = prompt_dirs.pop() {
+            for entry in std::fs::read_dir(&dir).expect("prompts") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    prompt_dirs.push(path);
+                    continue;
+                }
+                texts.push((
+                    path.display().to_string(),
+                    std::fs::read_to_string(&path).expect("prompt"),
+                ));
+            }
         }
         texts.push((
             "core_fields.rs".to_owned(),
