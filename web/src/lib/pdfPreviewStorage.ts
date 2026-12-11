@@ -1,6 +1,6 @@
 const DATABASE = "lysilogy-pdf-previews-v1";
 const STORE = "previews";
-const MAX_ENTRIES = 1000;
+const MAX_ENTRIES = 200;
 // Paper IDs are path-derived; expire images so a replaced PDF is refreshed.
 const MAX_AGE = 24 * 60 * 60 * 1000;
 type StoredPreview = { url: string; image: string; savedAt: number };
