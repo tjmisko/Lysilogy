@@ -1,14 +1,14 @@
 # Knowledge base branch: status and instructions
 
-Last updated: 2026-12-08. Keep this to one page and update it in the same PR as any change it
+Last updated: 2026-12-10. Keep this to one page and update it in the same PR as any change it
 describes. The [phase plan](knowledge-base-phases.md) holds the design order and file ownership;
 its session log is an archive. The [design](knowledge-base-plan.md) defines targets.
 
 ## What this branch is
 
 `integration/knowledge-base` carries every knowledge-base commit, from the plan (#66) through the
-grading tool (#139), home paging (#140) and the SQLite store (#142). `main` is the pre-KB reader
-at `ade1486`. Work here, target PRs here, and merge back to `main` only when asked.
+grading tool (#139), home paging (#140) and the SQLite store (#142). `main` carries the reader
+without the KB work; it split from this branch at `ade1486` and has moved on since. Work here, target PRs here, and merge back to `main` only when asked.
 
 ## What works today
 
