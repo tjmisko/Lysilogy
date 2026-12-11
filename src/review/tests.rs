@@ -91,6 +91,8 @@ fn overview(filename: &str, title: &str) -> PaperOverview {
             ..PaperMetadata::default()
         },
         relative_path: format!("review-set/{filename}"),
+        content_hash: None,
+        duplicate_paths: Vec::new(),
         status: crate::domain::ProcessingStatus::default(),
         analyzed_at: None,
         one_line_summary: None,
