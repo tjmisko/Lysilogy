@@ -60,7 +60,7 @@ pub(super) fn author_year_prefix(text: &str) -> Option<(usize, usize)> {
     let end = year.end() + usize::from(text[year.end()..].starts_with([')', ']']));
     (start < 250
         && authors.chars().next().is_some_and(char::is_alphabetic)
-        && !authors.contains(['/', ':'])
+        && !authors.contains(['/', ':', '"', '“', '”'])
         && sentence_boundary(authors).is_none())
     .then_some((start, end))
 }
@@ -99,19 +99,39 @@ pub fn parse_fields(raw: &str, printed_key: Option<String>) -> BibliographicFiel
         .find(raw)
         .filter(|label| label.start() == 0)
         .map_or(raw, |label| &raw[label.end()..]);
-    let compact = clean(stripped);
-    let year = year_regex()
+    let repeated = repeated_author_marker(stripped);
+    let stripped = repeated.map_or(stripped, |end| &stripped[end..]);
+    // A hyphen that ends a printed line splits one word.
+    let joined = pattern!(r"(\p{L})-[\t ]*\r?\n\s*(\p{Ll})").replace_all(stripped, "$1$2");
+    let compact = clean(&joined);
+    let years = year_regex()
         .find_iter(&compact)
-        .find(|year| {
+        .filter(|year| {
             let token = compact[..year.start()]
                 .rsplit(char::is_whitespace)
                 .next()
                 .unwrap_or_default();
             !token.contains(['/', ':']) && !token.ends_with('.')
         })
+        .collect::<Vec<_>>();
+    // A year printed inside a quoted title (`California, 1987-89`) is subject
+    // matter, not the publication date, when another year is printed outside.
+    let quoted = pattern!(r#""[^"]*"|“[^”]*”"#).find(&compact);
+    let year = years
+        .iter()
+        .find(|year| quoted.is_none_or(|quoted| !quoted.range().contains(&year.start())))
+        .or_else(|| years.first())
         .map(|year| year.as_str().to_owned());
-    let (author_text, remaining) = if let Some((start, end)) = author_year_prefix(&compact) {
+    let (author_text, remaining) = if repeated.is_some() {
+        // The dash stands for the previous authors; a leading year is the date.
+        let date = pattern!(r"^\(?(?:18|19|20)\d{2}[a-z]?\)?[.,]?\s*")
+            .find(&compact)
+            .map_or(0, |date| date.end());
+        ("", &compact[date..])
+    } else if let Some((start, end)) = author_year_prefix(&compact) {
         (&compact[..start], &compact[end..])
+    } else if let Some(quote) = quoted_title_start(&compact) {
+        (&compact[..quote], &compact[quote..])
     } else if let Some(end) = sentence_boundary(&compact) {
         (&compact[..end], &compact[end + 1..])
     } else {
@@ -135,6 +155,26 @@ pub fn parse_fields(raw: &str, printed_key: Option<String>) -> BibliographicFiel
     }
 }
 
+/// Byte length of a leading repeated-author marker (`———.`, or its OCR
+/// renderings `.`, `-.`, `. -`) including the following whitespace.
+pub(super) fn repeated_author_marker(text: &str) -> Option<usize> {
+    pattern!(r"\A\s*(?:[-–—_]+\s*[.,]?|\.)(?:\s*[-–—_.,])*\s+")
+        .find(text)
+        .map(|marker| marker.end())
+}
+
+/// An author list closed by a period and followed by a quoted title, e.g.
+/// `Katz, Lawrence F. and Krueger, Alan B. "The Effect ..."`: initials hide
+/// the sentence boundary, but the opening quote marks the title.
+fn quoted_title_start(text: &str) -> Option<usize> {
+    let quote = text.find(['"', '“'])?;
+    let authors = text[..quote].trim_end();
+    (authors.ends_with(['.', ','])
+        && authors.chars().next().is_some_and(char::is_alphabetic)
+        && sentence_boundary(text).is_none_or(|boundary| boundary >= authors.len() - 1))
+    .then_some(quote)
+}
+
 fn split_authors(text: &str) -> Vec<String> {
     let text = text.trim().trim_end_matches([',', ';']);
     if text.is_empty() {
@@ -149,6 +189,14 @@ fn split_authors(text: &str) -> Vec<String> {
             .map(str::trim)
             .filter(|part| !part.is_empty())
             .collect();
+        // `Surname, Given Names` names one author in economics-style lists.
+        if let [family, given] = pieces[..]
+            && !family.contains(char::is_whitespace)
+            && pattern!(r"^\p{Lu}[\p{L}'’.\-]*(?:\s+\p{Lu}[\p{L}'’.\-]*){0,3}$").is_match(given)
+        {
+            result.push(format!("{family}, {given}"));
+            continue;
+        }
         let mut at = 0;
         while at < pieces.len() {
             let first = pieces[at];
@@ -165,6 +213,16 @@ fn split_authors(text: &str) -> Vec<String> {
         }
     }
     result
+        .into_iter()
+        .map(|author| {
+            // A sentence period after a full word is not part of the name.
+            if pattern!(r"\p{Ll}{2}\.$").is_match(&author) && !author.ends_with(" al.") {
+                author[..author.len() - 1].to_owned()
+            } else {
+                author
+            }
+        })
+        .collect()
 }
 
 fn title_venue(text: &str) -> (Option<String>, Option<String>) {
@@ -214,7 +272,12 @@ fn clean_venue(text: &str) -> Option<String> {
     let cutoff = pattern!(r"(?i)\b(?:doi\s*:|https?://|arxiv\s*:)|\b(?:18|19|20)\d{2}[a-z]?\b")
         .find(text)
         .map_or(text.len(), |matched| matched.start());
-    trimmed(text[..cutoff].trim_end_matches(|ch: char| ch.is_whitespace() || "([".contains(ch)))
+    let venue = text[..cutoff].trim_end_matches(|ch: char| ch.is_whitespace() || "([".contains(ch));
+    // The issue date (`June 1982`, `Winter 1983`) is not part of the venue.
+    let venue = pattern!(r"(?i),?\s*\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|spring|summer|fall|autumn|winter)\.?$")
+        .find(venue)
+        .map_or(venue, |date| &venue[..date.start()]);
+    trimmed(venue)
 }
 
 fn extract_doi(raw: &str) -> Option<String> {

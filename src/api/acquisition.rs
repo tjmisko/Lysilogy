@@ -467,7 +467,10 @@ mod tests {
         )
     }
 
-    /// A Work with a fresh arXiv identifier and a title.
+    /// A Work with a fresh arXiv identifier and a unique title. The title names
+    /// the fetched file, and the test database's default workspace outlives
+    /// each run's temporary library, so a shared title would map every run
+    /// onto the first run's document (linked to that run's Work).
     async fn arxiv_work(graph: &GraphState) -> (WorkId, String) {
         let token = uuid::Uuid::new_v4().as_u128();
         let arxiv = format!("2{:03}.{:05}", token % 1000, (token / 1000) % 100_000);
@@ -490,7 +493,7 @@ mod tests {
             .expect("identifier");
         graph
             .works
-            .set_display_title(work, "A Scripted Study of Fetching")
+            .set_display_title(work, &format!("A Scripted Study of Fetching {}", marker()))
             .await
             .expect("title");
         (work, arxiv)
@@ -695,6 +698,10 @@ mod tests {
         );
         assert_eq!(done["acquisition"]["state"], "mapped", "{done}");
         assert_eq!(done["acquisition"]["source"], "arxiv", "{done}");
+        assert!(
+            !done.to_string().contains("document_linked_elsewhere"),
+            "the fetched copy must link to this Work: {done}"
+        );
         let paper_id = done["paper_id"].as_str().expect("paper id");
         let (paper_status, _) = request(
             &fixture.state,

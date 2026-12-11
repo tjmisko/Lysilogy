@@ -136,18 +136,18 @@ impl StreamAccumulator {
 
 /// Counts the keys of the top-level JSON object as the text streams in.
 #[derive(Default)]
-struct KeyScanner {
+pub(super) struct KeyScanner {
     depth: u32,
     in_string: bool,
     escaped: bool,
     current: String,
     pending_key: Option<String>,
-    count: usize,
-    last: Option<String>,
+    pub(super) count: usize,
+    pub(super) last: Option<String>,
 }
 
 impl KeyScanner {
-    fn feed(&mut self, text: &str) {
+    pub(super) fn feed(&mut self, text: &str) {
         for character in text.chars() {
             if self.in_string {
                 self.in_string_character(character);
