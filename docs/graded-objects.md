@@ -23,7 +23,7 @@ Regions come from two derivations:
 The graphics step runs in a background queue (`src/api/objects/jobs.rs`):
 
 - One paper at a time, its children under `nice -n 10`, each page bounded to
-  5 s and each paper to 30 s and 64 pages by the graphics module.
+  5 s and each paper to 180 s and 64 pages by the graphics module.
 - The reader asks for it when a paper opens (`POST .../objects/derive`), and
   that request jumps ahead of background work, the most recent first.
   `:grade`'s next paper is queued in the background so it is usually ready.

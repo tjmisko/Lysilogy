@@ -21,6 +21,10 @@ pub const VERSION: u16 = 5;
 const PAGE_BYTES: usize = 16 * 1024 * 1024;
 const TOTAL_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PAGES: usize = 64;
+/// Wall-clock budget for one paper. Graphics only run in the background object
+/// queue, so this bounds a stuck paper rather than a request: a 21-figure-page
+/// paper takes about 4 s per page.
+const PAPER_BUDGET: Duration = Duration::from_secs(180);
 static GRAPHICS_JOB: Semaphore = Semaphore::const_new(1);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -226,7 +230,7 @@ pub async fn collect(
         };
         if position >= MAX_PAGES
             || budget.total >= TOTAL_BYTES
-            || budget.started.elapsed() > Duration::from_secs(30)
+            || budget.started.elapsed() > PAPER_BUDGET
         {
             result.status = "resource_limit".into();
         } else if let Some(program) = &prepared.program {
@@ -368,7 +372,7 @@ async fn supplement_vectors(
     } else if vectors::dimensions(native).is_none() {
         evidence.status = "pixel_limit".into();
     } else if let Some(runtime) = runtime {
-        let deadline = budget.started + Duration::from_secs(30);
+        let deadline = budget.started + PAPER_BUDGET;
         let remaining = deadline.saturating_duration_since(Instant::now());
         let limit = PAGE_BYTES.min(TOTAL_BYTES.saturating_sub(budget.total));
         if remaining.is_zero() || limit == 0 {
@@ -418,10 +422,10 @@ async fn supplement_mask(
         supported_images: 0,
         empty_images: 0,
     };
-    if budget.total >= TOTAL_BYTES || budget.started.elapsed() >= Duration::from_secs(30) {
+    if budget.total >= TOTAL_BYTES || budget.started.elapsed() >= PAPER_BUDGET {
         mask.status = "resource_limit".into();
     } else if let Some(runtime) = runtime {
-        let remaining = Duration::from_secs(30).saturating_sub(budget.started.elapsed());
+        let remaining = PAPER_BUDGET.saturating_sub(budget.started.elapsed());
         let output = tokio::time::timeout(
             Duration::from_secs(10).min(remaining),
             masks::collect(
@@ -1209,6 +1213,21 @@ impl GraphicsEvidence {
         Ok(serde_json::to_vec(&basis)?)
     }
 
+    /// Some page stopped at a tool failure or the paper's budget; another run
+    /// may do better, so the result is never reused as final.
+    #[must_use]
+    pub fn retryable(&self) -> bool {
+        self.pages.iter().any(|page| {
+            matches!(page.status.as_str(), "tool_failed" | "resource_limit")
+                || page.mask.as_ref().is_some_and(|mask| {
+                    matches!(mask.status.as_str(), "tool_failed" | "resource_limit")
+                })
+                || page.vectors.as_ref().is_some_and(|vectors| {
+                    matches!(vectors.status.as_str(), "tool_failed" | "resource_limit")
+                })
+        })
+    }
+
     #[must_use]
     pub fn reusable_for(&self, prepared: &PreparedGraphics) -> bool {
         self.version == VERSION
@@ -1218,15 +1237,7 @@ impl GraphicsEvidence {
             && self.tool_sha256 == prepared.evidence.tool_sha256
             && self.tool_path == prepared.evidence.tool_path
             && self.mask_runtime == prepared.evidence.mask_runtime
-            && !self.pages.iter().any(|page| {
-                matches!(page.status.as_str(), "tool_failed" | "resource_limit")
-                    || page.mask.as_ref().is_some_and(|mask| {
-                        matches!(mask.status.as_str(), "tool_failed" | "resource_limit")
-                    })
-                    || page.vectors.as_ref().is_some_and(|vectors| {
-                        matches!(vectors.status.as_str(), "tool_failed" | "resource_limit")
-                    })
-            })
+            && !self.retryable()
             && self
                 .basis_json()
                 .is_ok_and(|bytes| digest(&bytes) == self.generation)
