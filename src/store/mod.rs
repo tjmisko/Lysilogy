@@ -35,7 +35,9 @@ pub use reader::{
 
 pub use copy::{CopyChange, CopyFile, FileStamp, NewCopy, PageText, PdfInfo, Stats};
 pub use field::{CitesField, Provenance, WorkField};
-pub use query::{Citation, Coauthor, Neighbour, VenueYear, WorkSummary, WorkTopic};
+pub use query::{
+    Citation, Coauthor, MAX_HOPS, MAX_NEIGHBOURS, Neighbour, Neighbours, VenueYear, WorkSummary, WorkTopic,
+};
 pub use write::{NewPerson, NewTopic, NewVenue, NewWork, WorkIds};
 
 /// Migrations in order. The store's `user_version` is the number applied.

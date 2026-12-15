@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::Serialize;
 
 use super::curation::{work_mark, work_tag_ids};
-use super::query::{Coauthor, VenueYear, WorkTopic};
+use super::query::{Coauthor, Neighbours, VenueYear, WorkTopic};
 use super::write::WorkIds;
 use super::{Error, Record, Result, Store};
 use crate::model::{
@@ -564,9 +564,7 @@ impl Store {
     /// of them, with the edges among them and the start.
     pub fn neighbourhood(&self, work: WorkId, max_hops: u32, limit: u32) -> Result<Neighbourhood> {
         let start = work_card(&self.db, work)?;
-        let mut near = self.citation_neighbourhood(work, max_hops)?;
-        let truncated = near.len() > limit as usize;
-        near.truncate(limit as usize);
+        let Neighbours { works: near, truncated } = self.citation_neighbourhood(work, max_hops, limit)?;
         let members: std::collections::HashSet<WorkId> =
             near.iter().map(|neighbour| neighbour.work).chain([work]).collect();
         let mut edges = Vec::new();

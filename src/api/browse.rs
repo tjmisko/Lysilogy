@@ -8,15 +8,13 @@ use super::error::ApiError;
 use super::{AppState, PathParam, QueryParams};
 use crate::model::{CopyId, PersonId, VenueId, WorkId, Year};
 use crate::store::{
-    CopyDetail, LibraryEntry, Neighbourhood, Paged, Paging, PersonDetail, Search, VenueDetail, WorkCard,
-    WorkDetail,
+    CopyDetail, LibraryEntry, MAX_HOPS, MAX_NEIGHBOURS, Neighbourhood, Paged, Paging, PersonDetail, Search,
+    VenueDetail, WorkCard, WorkDetail,
 };
 
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 500;
-const MAX_HOPS: u32 = 3;
 const DEFAULT_NEIGHBOURS: u32 = 200;
-const MAX_NEIGHBOURS: u32 = 2000;
 
 /// `?q=&offset=&limit=`
 #[derive(Debug, Deserialize)]

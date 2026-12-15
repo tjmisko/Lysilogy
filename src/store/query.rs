@@ -1,5 +1,7 @@
 //! Read-only graph queries.
 
+use std::collections::HashSet;
+
 use rusqlite::{OptionalExtension, ToSql, params};
 use serde::Serialize;
 
@@ -20,6 +22,19 @@ pub struct WorkSummary {
     pub id: WorkId,
     pub title: String,
     pub year: Option<Year>,
+}
+
+/// The most citation edges a neighbourhood read follows.
+pub const MAX_HOPS: u32 = 3;
+/// The most works a neighbourhood read returns.
+pub const MAX_NEIGHBOURS: u32 = 2000;
+
+/// Works near a starting work, nearest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Neighbours {
+    pub works: Vec<Neighbour>,
+    /// Whether works within the hops were left out to keep to the limit.
+    pub truncated: bool,
 }
 
 /// A work reached from a starting work by following citations in either direction.
@@ -82,23 +97,44 @@ impl Store {
         )
     }
 
-    /// Every work within `max_hops` citation edges of `work`, ignoring direction,
-    /// nearest first. The start itself is excluded.
-    pub fn citation_neighbourhood(&self, work: WorkId, max_hops: u32) -> Result<Vec<Neighbour>> {
-        let mut statement = self.db.prepare(
-            "WITH RECURSIVE walk(id, hops) AS ( \
-                 SELECT ?1, 0 \
-                 UNION \
-                 SELECT CASE WHEN c.citing_id = walk.id THEN c.cited_id ELSE c.citing_id END, walk.hops + 1 \
-                 FROM walk JOIN cites c ON c.citing_id = walk.id OR c.cited_id = walk.id \
-                 WHERE walk.hops < ?2 \
-             ) \
-             SELECT id, MIN(hops) AS hops FROM walk WHERE id <> ?1 GROUP BY id ORDER BY hops, id",
+    /// Works within `max_hops` citation edges of `work`, ignoring direction, nearest
+    /// first and by ID within a hop. The start itself is excluded. At most `limit` works
+    /// are returned; hops are capped at [`MAX_HOPS`] and works at [`MAX_NEIGHBOURS`]
+    /// whatever the caller asks, so one read cannot walk the whole graph.
+    pub fn citation_neighbourhood(&self, work: WorkId, max_hops: u32, limit: u32) -> Result<Neighbours> {
+        let limit = limit.min(MAX_NEIGHBOURS) as usize;
+        let mut adjacent = self.db.prepare_cached(
+            "SELECT cited_id FROM cites WHERE citing_id = ?1 UNION SELECT citing_id FROM cites WHERE cited_id = ?1",
         )?;
-        let rows = statement.query_map(params![work, max_hops], |row| {
-            Ok(Neighbour { work: row.get(0)?, hops: row.get(1)? })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut seen = HashSet::from([work]);
+        let mut frontier = vec![work];
+        let mut found = Neighbours { works: Vec::new(), truncated: false };
+        for hops in 1..=max_hops.min(MAX_HOPS) {
+            let room = limit - found.works.len();
+            let mut next = Vec::new();
+            // One work past the room shows that the limit cut this hop.
+            'expand: for from in &frontier {
+                let rows = adjacent.query_map([from], |row| row.get::<_, WorkId>(0))?;
+                for near in rows {
+                    let near = near?;
+                    if seen.insert(near) {
+                        next.push(near);
+                    }
+                    if next.len() > room {
+                        break 'expand;
+                    }
+                }
+            }
+            next.sort_unstable();
+            found.truncated = next.len() > room;
+            next.truncate(room);
+            found.works.extend(next.iter().map(|&near| Neighbour { work: near, hops }));
+            if found.truncated || next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        Ok(found)
     }
 
     /// A person's works, oldest first.

@@ -7,8 +7,8 @@ use lysilogy::model::{
     WorkKind, Year,
 };
 use lysilogy::store::{
-    CitesField, NewPerson, NewTopic, NewVenue, NewWork, Provenance, Record, VenueYear, WorkField, WorkIds,
-    WorkTopic,
+    CitesField, MAX_HOPS, MAX_NEIGHBOURS, NewPerson, NewTopic, NewVenue, NewWork, Provenance, Record,
+    VenueYear, WorkField, WorkIds, WorkTopic,
 };
 use lysilogy::{Error, Store};
 
@@ -279,10 +279,11 @@ fn citation_chain(store: &mut Store) -> [WorkId; 5] {
 fn should_return_neighbours_by_fewest_hops_when_walking_citations_both_ways() {
     let mut store = store();
     let [a, b, c, d, e] = citation_chain(&mut store);
-    let near: Vec<_> = store.citation_neighbourhood(b, 1).unwrap().iter().map(|n| (n.work, n.hops)).collect();
+    let near: Vec<_> =
+        store.citation_neighbourhood(b, 1, 100).unwrap().works.iter().map(|n| (n.work, n.hops)).collect();
     assert_eq!(near, vec![(a, 1), (c, 1), (e, 1)]);
     let wider: Vec<_> =
-        store.citation_neighbourhood(b, 2).unwrap().iter().map(|n| (n.work, n.hops)).collect();
+        store.citation_neighbourhood(b, 2, 100).unwrap().works.iter().map(|n| (n.work, n.hops)).collect();
     assert_eq!(wider, vec![(a, 1), (c, 1), (e, 1), (d, 2)]);
 }
 
@@ -290,7 +291,7 @@ fn should_return_neighbours_by_fewest_hops_when_walking_citations_both_ways() {
 fn should_terminate_and_exclude_the_start_when_citations_form_a_cycle() {
     let mut store = store();
     let [a, ..] = citation_chain(&mut store);
-    let all = store.citation_neighbourhood(a, 10).unwrap();
+    let all = store.citation_neighbourhood(a, 10, 100).unwrap().works;
     assert_eq!(all.len(), 4);
     assert!(all.iter().all(|n| n.work != a));
 }
@@ -299,9 +300,64 @@ fn should_terminate_and_exclude_the_start_when_citations_form_a_cycle() {
 fn should_return_nothing_when_the_work_is_isolated_or_unknown() {
     let mut store = store();
     let lonely = work(&mut store, "W1", "Lonely", None);
-    assert!(store.citation_neighbourhood(lonely, 3).unwrap().is_empty());
-    assert!(store.citation_neighbourhood(WorkId(999), 3).unwrap().is_empty());
-    assert!(store.citation_neighbourhood(lonely, 0).unwrap().is_empty());
+    assert!(store.citation_neighbourhood(lonely, 3, 100).unwrap().works.is_empty());
+    assert!(store.citation_neighbourhood(WorkId(999), 3, 100).unwrap().works.is_empty());
+    assert!(store.citation_neighbourhood(lonely, 0, 100).unwrap().works.is_empty());
+}
+
+#[test]
+fn should_stop_at_three_hops_when_more_are_asked() {
+    let mut store = store();
+    let chain: Vec<WorkId> = (1..=6).map(|n| work(&mut store, &format!("W{n}"), "Link", None)).collect();
+    for pair in chain.windows(2) {
+        store.add_citation(pair[0], pair[1], Source::OpenAlex).unwrap();
+    }
+    let near = store.citation_neighbourhood(chain[0], u32::MAX, u32::MAX).unwrap();
+    let reached: Vec<_> = near.works.iter().map(|n| (n.work, n.hops)).collect();
+    assert_eq!(reached, vec![(chain[1], 1), (chain[2], 2), (chain[3], 3)]);
+    assert_eq!(MAX_HOPS, 3);
+    assert!(!near.truncated);
+}
+
+#[test]
+fn should_keep_the_lowest_ids_of_the_cut_hop_when_the_limit_truncates() {
+    let mut store = store();
+    let [a, b, c, d, e] = citation_chain(&mut store);
+    let near = store.citation_neighbourhood(b, 3, 2).unwrap();
+    let reached: Vec<_> = near.works.iter().map(|n| (n.work, n.hops)).collect();
+    assert_eq!(reached, vec![(a, 1), (c, 1)]);
+    assert!(near.truncated);
+    let exact = store.citation_neighbourhood(b, 1, 3).unwrap();
+    assert_eq!(exact.works.iter().map(|n| n.work).collect::<Vec<_>>(), vec![a, c, e]);
+    assert!(!exact.truncated);
+    let past_d = store.citation_neighbourhood(b, 3, 4).unwrap();
+    assert_eq!(past_d.works.last().map(|n| (n.work, n.hops)), Some((d, 2)));
+    assert!(!past_d.truncated);
+}
+
+#[test]
+fn should_return_nothing_truncated_when_the_limit_is_zero() {
+    let mut store = store();
+    let [_, b, ..] = citation_chain(&mut store);
+    let near = store.citation_neighbourhood(b, 3, 0).unwrap();
+    assert!(near.works.is_empty());
+    assert!(near.truncated);
+}
+
+#[test]
+fn should_cap_works_at_the_store_maximum_when_the_limit_is_larger() {
+    let mut store = store();
+    let hub = work(&mut store, "W1", "Hub", None);
+    for n in 0..=MAX_NEIGHBOURS {
+        let spoke = work(&mut store, &format!("W{}", n + 2), "Spoke", None);
+        store.add_citation(spoke, hub, Source::OpenAlex).unwrap();
+    }
+    let near = store.citation_neighbourhood(hub, 1, u32::MAX).unwrap();
+    assert_eq!(near.works.len(), MAX_NEIGHBOURS as usize);
+    assert!(near.truncated);
+    let detail = store.neighbourhood(hub, 9, u32::MAX).unwrap();
+    assert_eq!(detail.works.len(), MAX_NEIGHBOURS as usize);
+    assert!(detail.truncated);
 }
 
 // Query 2: an author's works and co-authors
