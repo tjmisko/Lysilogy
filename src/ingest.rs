@@ -97,7 +97,9 @@ enum Outcome {
 
 pub async fn run(store: &mut Store, options: &Options) -> Result<Report, IngestError> {
     let mut report = Report::default();
-    if store.openalex_mapping()? != Some(OPENALEX_MAPPING) {
+    // Only an older mapping is replayed: a build older than the store's mapping would
+    // write its older reading over values a newer build derived.
+    if store.openalex_mapping()?.is_none_or(|stored| stored < OPENALEX_MAPPING) {
         report.replay = Some(refresh(store, &options.cache)?);
     }
     let started = Instant::now();
@@ -723,5 +725,22 @@ mod tests {
         let older = run(&mut store, &options).await.unwrap();
         assert_eq!(older.replay.map(|replay| replay.rows_written), Some(0));
         assert_eq!(older.usage.requests, 0);
+    }
+
+    #[tokio::test]
+    async fn should_not_replay_when_the_stored_mapping_version_is_newer_than_this_build() {
+        let mut store = Store::open_in_memory().unwrap();
+        graph_work(&mut store, "W1", "Paper");
+        let dir = cache(&[("full.json", full_record(), 10)]);
+        let library = tempfile::tempdir().unwrap();
+        let options = Options {
+            library: library.path().to_owned(),
+            cache: dir.path().to_owned(),
+            contact: None,
+            api_key: None,
+        };
+        store.set_openalex_mapping(OPENALEX_MAPPING + 1).unwrap();
+        assert!(run(&mut store, &options).await.unwrap().replay.is_none());
+        assert_eq!(store.openalex_mapping().unwrap(), Some(OPENALEX_MAPPING + 1), "left as it was");
     }
 }
