@@ -71,20 +71,22 @@ Each phase ends with something visible.
 **P0: repositories.** Done 2026-12-15: legacy renamed and archived, this repo created,
 `web/` copied unchanged.
 
-**P1: ontology and store.** `docs/ontology.md`, the SQLite schema with migrations,
-and a query layer.
+**P1: ontology and store.** Done 2026-12-15. `docs/ontology.md`, the SQLite schema
+with migrations, and a query layer.
 Done when a test inserts works, people, venues, citations and assertions and runs three
 graph queries: a citation neighbourhood, an author's works and co-authors, and a venue
 over time.
 
-**P2: ingest with no model calls.** Scan the library, hash each file, extract text and
-word positions with Poppler, identify the paper (DOI or arXiv ID from early pages, then an
-OpenAlex title search), and pull authors, venue, topics, references and citing works.
+**P2: ingest with no model calls.** Done 2026-12-15 (results below). Scan the library,
+hash each file, extract text and word positions with Poppler, identify the paper (DOI or
+arXiv ID from early pages, then an OpenAlex title search), and pull authors, venue,
+topics, references and citing works.
 Done when all 135 papers are ingested, the time and identification rate are measured,
 and the citation graph can be queried. Check whether Semantic Scholar's citation contexts
 and intents can supply edge evidence.
 
-**P3: model fields.** A Claude client: the PDF as a document block, cached as a prompt
+**P3: model fields.** Not started: needs `ANTHROPIC_API_KEY` and `OPENROUTER_API_KEY`
+(see "What remains" below). A Claude client: the PDF as a document block, cached as a prompt
 prefix, structured outputs, streaming, and the Batch API for backfills. Fields, in order:
 outline and logical units with passage anchors (for Overview), glance fields (thesis,
 type, headline result, read/skim judgment), glossary, then edge labels for edges in view.
@@ -96,12 +98,14 @@ difference rather than hiding it. Compare Opus 5.5, Sonnet 5.5 and DeepSeek v4.1
 Done when Overview fields and glance fields exist for all library papers, with cost and
 time per paper measured, the three models compared, and a sample graded.
 
-**P4: switch the frontend.** The API follows the ontology; `web/src/lib/api.ts` and
+**P4: switch the frontend.** Done 2026-12-15, except the model fields, which wait for
+P3 (results below). The API follows the ontology; `web/src/lib/api.ts` and
 `types.ts` change to match it. Delete panels for dropped features.
 Done when Abstract, Overview, Glossary and Text, highlights, notes and the graph overlay
 all run on real data.
 
-**P5: graph views and lists.** Zoom levels for papers, people, and venues over time.
+**P5: graph views and lists.** Not started; the API routes for people, venues and lists
+exist (see "What remains" below). Zoom levels for papers, people, and venues over time.
 Reading lists move onto the new store.
 Done when you can move between the three views from any node.
 
@@ -226,3 +230,67 @@ titles and title search cover visits opened from a link; the browser counts word
 Unicode White_Space as the server does; the graph leaves out works marked hidden, fades
 downplayed ones and labels pinned ones first; DOI links are escaped; the key map lists
 only the keys that remain.
+
+## End-to-end check (2026-12-15)
+
+Done by following only the README from a fresh clone, with a new data directory
+(seeded with the OpenAlex response cache, so no credits were spent).
+
+- **Build:** `cargo build --release` 74 s from nothing; `npm ci && npm run build` in `web/`.
+  The README now says where the library, data and notes live, that no model key is needed
+  yet, the OpenAlex credit cost, the URL to open, and how to run checks and `npm run dev`.
+- **Ingest:** 31 s wall, 200 MB peak memory, 0 OpenAlex requests (522 cached responses).
+  The same counts as the real store: 141 of 142 PDFs extracted, 127 identified (76 arXiv,
+  29 DOI, 22 title), 16,471 works, 21,671 citation edges. A rerun found 0 new, 0 moved,
+  0 extracted and took 0.1 s; it retried the 14 unidentified files from 43 cached
+  responses.
+- **API:** every route in `docs/api.md` was called with curl, with good and bad input:
+  unknown IDs give 404 with the right code, malformed IDs, queries and bodies 400, refused
+  writes 422, conflicts 409. Ranges: one range 206, a suffix range 206, past the end 416
+  with `bytes */N`, an `If-Range` mismatch or a malformed or multi-part range the whole file.
+  Notes refused a symlinked note file and a symlinked notes subdirectory (422) and left the
+  target untouched; `..` in an ID is a 400 and in a raw path a 404. Two error messages
+  were fixed: "is not a event kind" and an edge cycle printed as Rust debug output.
+- **UI (Playwright, Chromium):** home (142 entries), Abstract, Overview, Glossary and Text
+  for two papers; a highlight made in Text with Visual mode and removed from Overview; a
+  note typed in Vim and saved with Ctrl S, checked through the API; the key map; the graph
+  at one and two hops with a pinned and a hidden work; opening a library work from the
+  graph; plain text; an unidentified file; the history page. No console errors and no
+  failed requests. Screenshots are in `~/.cache/lysilogy-rebuild/screens/e2e/`.
+
+## What remains
+
+**P3: model fields.** Blocked until `ANTHROPIC_API_KEY` and `OPENROUTER_API_KEY` are set.
+Nothing model-calling is built yet. To do:
+- the provider interface with Anthropic Messages and OpenRouter chat completions
+  implementations: PDF document blocks and prompt caching on Anthropic, page-marked text
+  on OpenRouter; structured outputs, streaming, the Batch API for backfills;
+- assertions with provenance (model, prompt version, supporting passage, status) for the
+  outline and logical units (Overview), glance fields, glossary and edge labels;
+- the frontend parts that now show "not generated yet": logical units, section focus and
+  cropped reading in Overview, glance fields in Abstract, the Glossary view, model
+  highlights;
+- the three-model comparison (Opus 5.5, Sonnet 5.5, DeepSeek v4.1 Flash 1217) on cost,
+  time and quality, with a graded sample. Budget: about $0.20 to $0.40 a paper on Opus.
+
+**P5: graph views and lists.** The routes exist (`/api/people`, `/api/venues`,
+`/api/lists`); the frontend has none of it. To do:
+- person and venue views over time, and moving between work, person and venue from any
+  node;
+- the reading-list UI rebuilt on the list routes (the old one is in commit e4e1499,
+  `components/List*` and `lib/list*`);
+- setting tags and marks from the graph overlay (they are shown, not editable).
+
+**Carried over from the stage reviews:**
+- Ingest: copies whose files are gone are never pruned (needs a `missing` state); a
+  duplicate file is hashed on every run; one paper's write is not one transaction; no
+  re-identification when matching rules change and no refresh of works already in the
+  graph; Semantic Scholar contexts are not ingested; authors with neither an OpenAlex ID
+  nor an ORCID are skipped.
+- Server: deleting a list edge that does not exist reports `list_node_not_found`; search
+  uses LIKE scans (about 150 ms); multi-range requests get the whole file; a highlight
+  cannot cross a page break.
+- Frontend: no browser tests in the repository for the reader's Vim modes or the notes
+  editor; history loads more only when `j` passes the last row; ID types are not branded;
+  the bundle is 1.4 MB with no code splitting; the key map still lists the model-highlight
+  toggle (`H`).
