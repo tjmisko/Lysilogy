@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::model::Usd;
+use crate::fields::ModelAlias;
+use crate::model::{Task, Usd};
 
 /// The longest API key file read; a key is far shorter.
 const MAX_KEY_BYTES: u64 = 4096;
@@ -88,10 +89,26 @@ pub struct Provider {
     pub api_key_file: KeyFile,
 }
 
-/// `[models]`: the model for each task.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+/// `[models]`: the model for each task; Opus 5.5 when a task is not named.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Models {}
+pub struct Models {
+    pub structure: Option<ModelAlias>,
+    pub glance: Option<ModelAlias>,
+    pub glossary: Option<ModelAlias>,
+}
+
+impl Models {
+    #[must_use]
+    pub fn for_task(self, task: Task) -> ModelAlias {
+        let chosen = match task {
+            Task::Structure => self.structure,
+            Task::Glance => self.glance,
+            Task::Glossary => self.glossary,
+        };
+        chosen.unwrap_or(ModelAlias::Opus)
+    }
+}
 
 /// `[budget]`
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -383,7 +400,7 @@ mod tests {
              [openalex]\ncontact_email = \" me@example.org \"\napi_key_file = \"~/.secrets/openalex\"\n\
              [providers.anthropic]\napi_key_file = \"keys/anthropic\"\n\
              [providers.openrouter]\napi_key_file = \"/keys/openrouter\"\n\
-             [models]\n[budget]\nmax_usd = 75\n"
+             [models]\nglance = \"sonnet\"\nstructure = \"deepseek\"\n[budget]\nmax_usd = 75\n"
         );
         let config = parse(&text).unwrap();
         assert_eq!(config.web.as_deref(), Some(Path::new("/home/reader/web/dist")));
@@ -400,6 +417,9 @@ mod tests {
         );
         assert_eq!(key(&config.providers.openrouter).as_deref(), Some(Path::new("/keys/openrouter")));
         assert_eq!(config.budget.max_usd.to_string(), "$75.00");
+        assert_eq!(config.models.for_task(Task::Glance), ModelAlias::Sonnet);
+        assert_eq!(config.models.for_task(Task::Structure), ModelAlias::Deepseek);
+        assert_eq!(config.models.for_task(Task::Glossary), ModelAlias::Opus, "unnamed tasks use Opus");
     }
 
     #[test]
@@ -452,7 +472,9 @@ mod tests {
             ("[providers.claude]\napi_key_file = \"x\"", "claude"),
             ("[providers.anthropic]", "api_key_file"),
             ("[providers.anthropic]\napi_key = \"sk-not-here\"", "api_key"),
-            ("[models]\nglance = \"opus\"", "glance"),
+            ("[models]\nsummary = \"opus\"", "summary"),
+            ("[models]\nglance = \"gpt\"", "gpt"),
+            ("[models]\nglance = \"Opus\"", "Opus"),
             ("library = ", "library"),
         ];
         for (extra, field) in cases {

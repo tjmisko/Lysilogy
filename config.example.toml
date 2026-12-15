@@ -30,9 +30,14 @@ api_key_file = "~/.secrets/anthropic_api_key"
 [providers.openrouter]
 api_key_file = "~/.secrets/openrouter_api_key"
 
-# The model for each task.
+# The model for each task: opus (Claude Opus 5.5), sonnet (Claude Sonnet 5.5) or
+# deepseek (DeepSeek V4.1 Flash 1214 through OpenRouter). A task left out uses opus.
 [models]
+structure = "opus"
+glance = "opus"
+glossary = "opus"
 
 [budget]
 # The most model calls may cost over the store's lifetime, in US dollars. 0 allows none.
+# A call is refused when recorded spend plus its worst-case cost would pass this.
 max_usd = 0

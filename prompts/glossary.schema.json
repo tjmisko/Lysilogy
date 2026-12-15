@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["terms"],
+  "properties": {
+    "terms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["term", "definition", "first_use_quote", "page"],
+        "properties": {
+          "term": {"type": "string"},
+          "definition": {"type": "string"},
+          "first_use_quote": {"type": "string"},
+          "page": {"type": "integer"}
+        }
+      }
+    }
+  }
+}

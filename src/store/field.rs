@@ -8,8 +8,8 @@ use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 
 use super::{Error, Record, Result, Store};
 use crate::model::{
-    AssertionId, CitationRole, CitesId, Engagement, ModelRunId, PassageId, Source, SubjectKind, Term,
-    VenueId, WorkId, WorkKind, Year,
+    AssertionId, CitationRole, CitesId, Engagement, ModelRunId, PaperType, PassageId, ReadingDepth, Source,
+    SubjectKind, Term, VenueId, WorkId, WorkKind, Year,
 };
 
 /// A value for one descriptive field of a work.
@@ -67,6 +67,76 @@ impl CitesField {
             Self::Engagement(engagement) => engagement,
         }
     }
+}
+
+/// A value a model proposes for a work. These fields have no column: every proposal is
+/// kept, each with its run and, for a quoted value, the passage that supports it. A
+/// judgment from a model is a model judgment; the reader's own has source `user`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", tag = "field", content = "value")]
+pub enum ModelField {
+    Thesis(String),
+    PaperType(PaperType),
+    HeadlineResult(String),
+    Judgment { depth: ReadingDepth, reason: String },
+    GlossaryTerm { term: String, definition: String },
+}
+
+impl ModelField {
+    const NAMES: [&str; 5] = ["thesis", "paper_type", "headline_result", "judgment", "glossary_term"];
+
+    fn name(&self) -> &'static str {
+        let index = match self {
+            Self::Thesis(_) => 0,
+            Self::PaperType(_) => 1,
+            Self::HeadlineResult(_) => 2,
+            Self::Judgment { .. } => 3,
+            Self::GlossaryTerm { .. } => 4,
+        };
+        Self::NAMES[index]
+    }
+
+    /// The stored value: text for a single value, a JSON object for a compound one.
+    fn stored(&self) -> String {
+        let json = serde_json::to_value(self).unwrap_or_default();
+        match json.get("value") {
+            Some(serde_json::Value::String(text)) => text.clone(),
+            Some(value) => value.to_string(),
+            None => String::new(),
+        }
+    }
+
+    /// Reads back a stored value; `None` if the field or value is not one of these.
+    pub(super) fn parse(name: &str, stored: &str) -> Option<Self> {
+        let value = match name {
+            "judgment" | "glossary_term" => serde_json::from_str(stored).ok()?,
+            _ => serde_json::Value::String(stored.to_owned()),
+        };
+        serde_json::from_value(serde_json::json!({ "field": name, "value": value })).ok()
+    }
+}
+
+/// Records a model's proposal for a work inside an open transaction.
+pub(super) fn assert_model_in(
+    tx: &Transaction,
+    work: WorkId,
+    field: &ModelField,
+    provenance: Provenance,
+) -> Result<AssertionId> {
+    tx.execute(
+        "INSERT INTO assertion (subject_kind, subject_id, field, value, source, run_id, passage_id, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+        params![
+            SubjectKind::Work,
+            work,
+            field.name(),
+            field.stored(),
+            provenance.source,
+            provenance.run_id,
+            provenance.passage_id
+        ],
+    )?;
+    Ok(AssertionId(tx.last_insert_rowid()))
 }
 
 /// Where an asserted value came from.
@@ -190,10 +260,11 @@ impl Store {
             )
             .optional()?
             .ok_or(Error::NotFound { record: Record::Assertion, id: assertion.0 })?;
-        let Some(column) = Column::find(subject, &name) else {
-            return Err(Error::UnknownField { assertion, subject, field: name });
-        };
-        recompute(&tx, column, subject_id)?;
+        match Column::find(subject, &name) {
+            Some(column) => recompute(&tx, column, subject_id)?,
+            None if subject == SubjectKind::Work && ModelField::NAMES.contains(&name.as_str()) => {}
+            None => return Err(Error::UnknownField { assertion, subject, field: name }),
+        }
         tx.commit()?;
         Ok(())
     }

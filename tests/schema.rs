@@ -4,8 +4,8 @@
 use lysilogy::Store;
 use lysilogy::model::{
     AssertionStatus, CitationRole, CopyFormat, CopyVersion, Engagement, EventKind, HighlightKind,
-    HighlightOrigin, Identification, ListEdgeKind, ListNodeKind, ModelRunStatus, ReadingStatus, SectionKind,
-    Source, SubjectKind, Term, VenueKind, WorkKind, WorkMark,
+    HighlightOrigin, Identification, ListEdgeKind, ListNodeKind, ModelRunStatus, ReadingStatus, RunFailure,
+    SectionKind, Source, SubjectKind, Term, VenueKind, WorkKind, WorkMark,
 };
 
 /// One row in every table that stores a vocabulary.
@@ -17,7 +17,7 @@ const ROWS: &str = "
     INSERT INTO cites (id, citing_id, cited_id, source) VALUES (1, 1, 2, 'openalex');
     INSERT INTO model_run (id, provider, model, task, prompt_version, subject_kind, subject_id, started_at, status)
         VALUES (1, 'p', 'm', 't', '1', 'work', 1, 'now', 'running');
-    INSERT INTO section (id, copy_id, kind, ordinal, title) VALUES (1, 1, 'outline', 0, 'Intro');
+    INSERT INTO section (id, copy_id, run_id, kind, ordinal, title) VALUES (1, 1, 1, 'outline', 0, 'Intro');
     INSERT INTO assertion (id, subject_kind, subject_id, field, value, source, created_at)
         VALUES (1, 'work', 1, 'title', 'A', 'user', 'now');
     INSERT INTO highlight (id, passage_id, origin, created_at) VALUES (1, 1, 'user', 'now');
@@ -66,6 +66,7 @@ fn should_accept_every_term_and_refuse_others_when_written_to_its_column() {
     check::<CitationRole>(&db, "cites", "role");
     check::<Engagement>(&db, "cites", "engagement");
     check::<ModelRunStatus>(&db, "model_run", "status");
+    check::<RunFailure>(&db, "model_run", "failure");
     check::<SectionKind>(&db, "section", "kind");
     check::<SubjectKind>(&db, "assertion", "subject_kind");
     check::<Source>(&db, "assertion", "source");

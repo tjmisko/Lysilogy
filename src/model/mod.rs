@@ -51,6 +51,7 @@ pub use row::{
 pub use unit::{InvalidUsd, PageNumber, Rect, Timestamp, Usd, WordIndex, Year};
 pub use vocabulary::{
     AssertionStatus, CitationRole, CopyFormat, CopyVersion, Engagement, EventKind, HighlightKind,
-    HighlightOrigin, Identification, ListEdgeKind, ListNodeKind, ModelRunStatus, ReadingStatus, SectionKind,
-    Source, SubjectKind, Term, UnknownTerm, VenueKind, WorkKind, WorkMark,
+    HighlightOrigin, Identification, ListEdgeKind, ListNodeKind, ModelRunStatus, PaperType, ProviderKind,
+    ReadingDepth, ReadingStatus, RunFailure, SectionKind, Source, SubjectKind, Task, Term, UnknownTerm,
+    VenueKind, WorkKind, WorkMark,
 };

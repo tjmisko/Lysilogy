@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::browse::{CopyCard, ReadingState, reading_state};
@@ -252,6 +252,40 @@ fn line_rects(words: &[Rect]) -> Vec<[f32; 4]> {
     lines.into_iter().map(|rect| [rect.x_min, rect.y_min, rect.x_max, rect.y_max]).collect()
 }
 
+/// Words `first_word` through `last_word` of one page, counted from the page's first word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageSpan {
+    pub page: PageNumber,
+    pub first_word: u32,
+    pub last_word: u32,
+}
+
+/// Records a passage over `span`, taking its text and rectangles from the page; `None`
+/// when the page is not extracted or the span runs past its last word.
+pub(super) fn insert_passage(tx: &Transaction, copy: CopyId, span: PageSpan) -> Result<Option<PassageId>> {
+    let page = tx
+        .query_row(
+            "SELECT number, width, height, text, boxes, first_word FROM page WHERE copy_id = ?1 AND number = ?2",
+            params![copy, span.page],
+            |row| Ok((page_text(row)?, row.get::<_, WordIndex>(5)?)),
+        )
+        .optional()?;
+    let Some((page, first_word)) = page else { return Ok(None) };
+    let (start, end) = (span.first_word as usize, span.last_word as usize);
+    let spans = word_spans(&page.text);
+    if end < start || end >= spans.len().min(page.boxes.len()) {
+        return Ok(None);
+    }
+    let text = &page.text[spans[start].0..spans[end].1];
+    let rects = serde_json::to_string(&line_rects(&page.boxes[start..=end]))
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
+    tx.execute(
+        "INSERT INTO passage (copy_id, page, start_word, end_word, text, rects) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![copy, page.number, first_word.0 + span.first_word, first_word.0 + span.last_word, text, rects],
+    )?;
+    Ok(Some(PassageId(tx.last_insert_rowid())))
+}
+
 impl Store {
     /// The copy's pages from `first` through `last` with their word positions. Pages
     /// past the end are left out.
@@ -303,28 +337,20 @@ impl Store {
         let page = self
             .db
             .query_row(
-                "SELECT number, width, height, text, boxes, first_word FROM page \
+                "SELECT number, first_word FROM page \
                  WHERE copy_id = ?1 AND first_word <= ?2 ORDER BY first_word DESC LIMIT 1",
                 params![copy, new.start_word],
-                |row| Ok((page_text(row)?, row.get::<_, WordIndex>(5)?)),
+                |row| Ok((row.get::<_, PageNumber>(0)?, row.get::<_, WordIndex>(1)?)),
             )
             .optional()?;
-        let Some((page, first_word)) = page else { return Err(outside) };
-        let start = (new.start_word.0 - first_word.0) as usize;
-        let end = (new.end_word.0 - first_word.0) as usize;
-        let spans = word_spans(&page.text);
-        if end >= spans.len().min(page.boxes.len()) {
-            return Err(outside);
-        }
-        let text = page.text[spans[start].0..spans[end].1].to_owned();
-        let rects = serde_json::to_string(&line_rects(&page.boxes[start..=end]))
-            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
+        let Some((number, first_word)) = page else { return Err(outside) };
+        let span = PageSpan {
+            page: number,
+            first_word: new.start_word.0 - first_word.0,
+            last_word: new.end_word.0 - first_word.0,
+        };
         let tx = self.db.transaction()?;
-        tx.execute(
-            "INSERT INTO passage (copy_id, page, start_word, end_word, text, rects) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![copy, page.number, new.start_word, new.end_word, text, rects],
-        )?;
-        let passage = tx.last_insert_rowid();
+        let Some(passage) = insert_passage(&tx, copy, span)? else { return Err(outside) };
         tx.execute(
             "INSERT INTO highlight (passage_id, origin, kind, note, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![passage, HighlightOrigin::User, new.kind, new.note, Timestamp::now()],

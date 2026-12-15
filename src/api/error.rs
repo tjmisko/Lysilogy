@@ -78,6 +78,7 @@ fn store_status(error: &store::Error) -> (StatusCode, &'static str) {
                 Record::List => "list_not_found",
                 Record::ListNode => "list_node_not_found",
                 Record::Tag => "tag_not_found",
+                Record::ModelRun => "model_run_not_found",
             },
         ),
         Error::IdConflict(..) | Error::PersonIdConflict(..) | Error::VenueIdConflict(..) => {
@@ -98,9 +99,10 @@ fn store_status(error: &store::Error) -> (StatusCode, &'static str) {
             // A foreign key names a row that does not exist, or a CHECK refused a value.
             (StatusCode::UNPROCESSABLE_ENTITY, "constraint_violation")
         }
-        Error::Sql(_) | Error::UnknownField { .. } | Error::SchemaTooNew { .. } => {
-            (StatusCode::INTERNAL_SERVER_ERROR, "storage")
-        }
+        Error::Sql(_)
+        | Error::UnknownField { .. }
+        | Error::SchemaTooNew { .. }
+        | Error::OverBudget { .. } => (StatusCode::INTERNAL_SERVER_ERROR, "storage"),
     }
 }
 

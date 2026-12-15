@@ -16,6 +16,7 @@ mod field;
 mod list;
 mod query;
 mod reader;
+mod run;
 mod write;
 
 pub use browse::{
@@ -29,14 +30,17 @@ pub use list::{
     OrderStrategy, StatusCounts,
 };
 pub use reader::{
-    Event, EventsRecorded, Highlight, HistoryQuery, InspectedWork, NewEvent, NewHighlight, PageWords,
-    Passage, Position, Session, Timeline, WorkHistory,
+    Event, EventsRecorded, Highlight, HistoryQuery, InspectedWork, NewEvent, NewHighlight, PageSpan,
+    PageWords, Passage, Position, Session, Timeline, WorkHistory,
 };
 
 pub use copy::{CopyChange, CopyFile, FileStamp, NewCopy, PageText, PdfInfo, Stats};
-pub use field::{CitesField, Provenance, WorkField};
+pub use field::{CitesField, ModelField, Provenance, WorkField};
 pub use query::{
     Citation, Coauthor, MAX_HOPS, MAX_NEIGHBOURS, Neighbour, Neighbours, VenueYear, WorkSummary, WorkTopic,
+};
+pub use run::{
+    NewOutline, NewRun, NewUnit, PromptVersion, RunEnd, RunField, RunRecord, RunSection, RunWrites, Usage,
 };
 pub use write::{NewPerson, NewTopic, NewVenue, NewWork, WorkIds};
 
@@ -46,6 +50,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0002_ingest.sql"),
     include_str!("../../migrations/0003_reader.sql"),
     include_str!("../../migrations/0004_curation.sql"),
+    include_str!("../../migrations/0005_model_fields.sql"),
 ];
 
 /// A kind of row a lookup can fail to find.
@@ -61,6 +66,7 @@ pub enum Record {
     List,
     ListNode,
     Tag,
+    ModelRun,
 }
 
 impl fmt::Display for Record {
@@ -76,6 +82,7 @@ impl fmt::Display for Record {
             Self::List => "list",
             Self::ListNode => "list node",
             Self::Tag => "tag",
+            Self::ModelRun => "model run",
         })
     }
 }
@@ -112,6 +119,10 @@ pub enum Error {
     EdgeCycle(Vec<ListNodeId>),
     #[error("the order must name each node of list {0} exactly once")]
     OrderMismatch(ListId),
+    #[error(
+        "model budget: {spent:.2} USD spent or reserved, this call may cost up to {estimate:.2}, the budget is {budget:.2} (budget.max_usd)"
+    )]
+    OverBudget { spent: f64, estimate: f64, budget: f64 },
     #[error("store schema version {found} is newer than this build supports ({supported})")]
     SchemaTooNew { found: i64, supported: i64 },
 }

@@ -197,6 +197,53 @@ vocabulary! {
         Failed = "failed",
     }
 
+    /// Why a model run failed.
+    RunFailure ("run failure") {
+        /// The request did not complete: transport, HTTP or API error.
+        Request = "request",
+        /// The provider's safety classifiers or the model declined.
+        Refusal = "refusal",
+        /// The output hit the token limit before it was complete.
+        Truncated = "truncated",
+        /// The output did not parse or broke a rule the schema cannot state.
+        Schema = "schema",
+    }
+
+    /// A field a model fills for one paper.
+    Task ("task") {
+        /// The printed outline and the logical units.
+        Structure = "structure",
+        /// Thesis, paper type, headline result and a read, skim or glance judgment.
+        Glance = "glance",
+        /// Terms a newcomer needs.
+        Glossary = "glossary",
+    }
+
+    /// Who serves a model over HTTP.
+    ProviderKind ("provider") {
+        Anthropic = "anthropic",
+        OpenRouter = "openrouter",
+    }
+
+    /// What a paper mainly contributes.
+    PaperType ("paper type") {
+        Survey = "survey",
+        Method = "method",
+        Empirical = "empirical",
+        Theory = "theory",
+        Dataset = "dataset",
+        Position = "position",
+        Replication = "replication",
+        Resource = "resource",
+    }
+
+    /// How much attention a paper deserves from a newcomer to its field.
+    ReadingDepth ("reading depth") {
+        Read = "read",
+        Skim = "skim",
+        Glance = "glance",
+    }
+
     /// Who made a highlight.
     HighlightOrigin ("highlight origin") {
         User = "user",
@@ -283,6 +330,11 @@ mod tests {
         round_trips::<HighlightKind>();
         round_trips::<EventKind>();
         round_trips::<WorkMark>();
+        round_trips::<RunFailure>();
+        round_trips::<Task>();
+        round_trips::<ProviderKind>();
+        round_trips::<PaperType>();
+        round_trips::<ReadingDepth>();
     }
 
     #[test]

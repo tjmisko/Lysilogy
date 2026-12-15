@@ -4,6 +4,7 @@
 pub mod api;
 pub mod config;
 pub mod extract;
+pub mod fields;
 pub mod identify;
 pub mod ingest;
 pub mod library;

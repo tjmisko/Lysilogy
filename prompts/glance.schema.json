@@ -1,0 +1,14 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["thesis", "paper_type", "headline_result", "headline_quote", "headline_page", "judgment", "judgment_reason"],
+  "properties": {
+    "thesis": {"type": "string"},
+    "paper_type": {"enum": ["survey", "method", "empirical", "theory", "dataset", "position", "replication", "resource"]},
+    "headline_result": {"type": "string"},
+    "headline_quote": {"type": "string"},
+    "headline_page": {"type": "integer"},
+    "judgment": {"enum": ["read", "skim", "glance"]},
+    "judgment_reason": {"type": "string"}
+  }
+}

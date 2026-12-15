@@ -5,9 +5,13 @@ use std::time::Instant;
 use clap::{Parser, Subcommand};
 use lysilogy::Store;
 use lysilogy::api::{self, Db};
+use std::sync::{Arc, Mutex};
+
 use lysilogy::config::{self, Config, KeyFile, Overrides};
+use lysilogy::fields::{self, Clients, FieldsError, ModelAlias, Outcome, Runner};
 use lysilogy::identify::Mismatch;
 use lysilogy::ingest::{self, Options, Report};
+use lysilogy::model::{CopyId, Task, Usd};
 use lysilogy::openalex::CITING_CAP;
 use lysilogy::store::Stats;
 
@@ -31,7 +35,43 @@ enum Command {
     Stats,
     /// Serve the HTTP API and the built frontend.
     Serve,
+    /// Run model tasks on papers, and compare models.
+    Fields {
+        #[command(subcommand)]
+        command: FieldsCommand,
+    },
 }
+
+#[derive(Subcommand)]
+enum FieldsCommand {
+    /// Run one task on the named copies, or on every identified copy. A task that
+    /// already succeeded with the same model and prompt is skipped.
+    Run {
+        #[arg(long)]
+        task: Task,
+        /// The model [default: the config file's [models] entry for the task, else opus]
+        #[arg(long, value_enum)]
+        model: Option<ModelAlias>,
+        /// A copy ID; repeat for several.
+        #[arg(long = "copy", required_unless_present = "all", conflicts_with = "all")]
+        copies: Vec<i64>,
+        /// Every extracted, identified copy.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Run structure and glance with every model on a sample of papers spread by
+    /// length, or on the named copies, and print the comparison as Markdown.
+    Compare {
+        #[arg(long, default_value_t = 8)]
+        sample: usize,
+        /// A copy ID; repeat for several. Overrides --sample.
+        #[arg(long = "copy")]
+        copies: Vec<i64>,
+    },
+}
+
+/// Concurrent model calls.
+const PARALLEL_CALLS: usize = 6;
 
 /// Read-only connections beside the writer.
 const READERS: usize = 4;
@@ -75,8 +115,93 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 api::Config { library: config.library, notes: config.notes, vimrc: config.vimrc, web };
             api::serve(config.bind, api::router(db, served)).await?;
         }
+        Command::Fields { command } => run_fields(command, config).await?,
     }
     Ok(())
+}
+
+/// `count` copies spread evenly over page counts, shortest to longest.
+fn spread_sample(mut copies: Vec<(CopyId, u32)>, count: usize) -> Vec<CopyId> {
+    copies.sort_by_key(|&(id, pages)| (pages, id));
+    if count == 0 || copies.is_empty() {
+        return Vec::new();
+    }
+    let last = copies.len() - 1;
+    let mut picked: Vec<CopyId> =
+        (0..count.min(copies.len())).map(|at| copies[at * last / (count - 1).max(1)].0).collect();
+    picked.dedup();
+    picked
+}
+
+async fn run_fields(command: FieldsCommand, config: Config) -> Result<(), Box<dyn std::error::Error>> {
+    let store = open_store(&config.data)?;
+    let read =
+        |provider: &Option<config::Provider>| provider.as_ref().map(|p| p.api_key_file.read()).transpose();
+    let clients = Clients::new(read(&config.providers.anthropic)?, read(&config.providers.openrouter)?)?;
+    let (jobs, tasks, report_on) = match command {
+        FieldsCommand::Run { task, model, copies, all } => {
+            let model = model.unwrap_or_else(|| config.models.for_task(task));
+            let copies: Vec<CopyId> = if all {
+                store.identified_copies()?.into_iter().map(|(id, _)| id).collect()
+            } else {
+                copies.into_iter().map(CopyId).collect()
+            };
+            (copies.iter().map(|&copy| (copy, model)).collect::<Vec<_>>(), vec![task], None)
+        }
+        FieldsCommand::Compare { sample, copies } => {
+            let copies = if copies.is_empty() {
+                spread_sample(store.identified_copies()?, sample)
+            } else {
+                copies.into_iter().map(CopyId).collect()
+            };
+            let jobs = copies.iter().flat_map(|&copy| ModelAlias::ALL.map(|model| (copy, model))).collect();
+            (jobs, vec![Task::Structure, Task::Glance], Some(copies))
+        }
+    };
+    let spent_before = store.model_spend()?;
+    let store = Arc::new(Mutex::new(store));
+    let runner = Arc::new(Runner {
+        store: Arc::clone(&store),
+        clients: Arc::new(clients),
+        library: config.library,
+        budget: config.budget.max_usd,
+    });
+    let started = Instant::now();
+    runner.run_jobs(jobs, tasks, PARALLEL_CALLS, print_outcome).await?;
+    let store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let spent = store.model_spend()?;
+    eprintln!(
+        "wall time {:.0} s; this command spent {}, {} in all of budget {}",
+        started.elapsed().as_secs_f64(),
+        Usd::try_from(spent.get() - spent_before.get()).unwrap_or(Usd::ZERO),
+        spent,
+        config.budget.max_usd
+    );
+    if let Some(copies) = report_on {
+        println!("{}", fields::report(&store, &copies, &ModelAlias::ALL)?);
+    }
+    Ok(())
+}
+
+fn print_outcome(outcome: Result<&Outcome, FieldsError>) {
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => return eprintln!("  error: {error}"),
+    };
+    let end = &outcome.end;
+    let status = match &end.failure {
+        None => format!("ok, kept {} of {}", end.admitted, end.admitted + end.dropped),
+        Some((kind, error)) => format!("{kind}: {error}"),
+    };
+    let cost = end.cost.map_or_else(|| "cost unknown".to_owned(), |cost| format!("${:.4}", cost.get()));
+    eprintln!(
+        "  copy {:>4} {:<9} {:<8} run {:>4} {:>5.0} s {cost}  {status}",
+        outcome.copy,
+        outcome.task,
+        outcome.model.name(),
+        outcome.run,
+        outcome.seconds
+    );
 }
 
 fn print_report(report: &Report) {
