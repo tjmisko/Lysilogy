@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import { api } from "../lib/api";
 import { paperOfWork, type LibraryPaper } from "../lib/library";
-import type { CopyDetail, CopyId, Paged, ReadingStatus, WorkCard, WorkDetail, WorkId } from "../types";
+import type { CopyDetail, CopyId, Identification, Paged, ReadingStatus, WorkCard, WorkDetail, WorkId } from "../types";
 import { PaperHeading } from "./PaperHeading";
 import "./AbstractView.css";
 
@@ -20,7 +20,7 @@ type AbstractViewProps = {
 const PAGE = 25;
 const STATUSES: readonly ReadingStatus[] = ["unread", "reading", "read"];
 
-const IDENTIFICATION: Readonly<Record<string, string>> = {
+const IDENTIFICATION: Readonly<Record<Exclude<Identification, "unidentified">, string>> = {
   doi: "by the DOI printed in the paper",
   arxiv: "by the arXiv ID printed in the paper",
   title_search: "by an OpenAlex title search",
@@ -28,7 +28,7 @@ const IDENTIFICATION: Readonly<Record<string, string>> = {
 
 function identifierLinks(work: WorkDetail): { label: string; value: string; href: string }[] {
   const links: { label: string; value: string; href: string }[] = [];
-  if (work.ids.doi !== null) links.push({ label: "DOI", value: work.ids.doi, href: `https://doi.org/${work.ids.doi}` });
+  if (work.ids.doi !== null) links.push({ label: "DOI", value: work.ids.doi, href: `https://doi.org/${work.ids.doi.split("/").map(encodeURIComponent).join("/")}` });
   if (work.ids.arxiv !== null) links.push({ label: "arXiv", value: work.ids.arxiv, href: `https://arxiv.org/abs/${work.ids.arxiv}` });
   if (work.ids.openalex !== null) links.push({ label: "OpenAlex", value: work.ids.openalex, href: `https://openalex.org/${work.ids.openalex}` });
   return links;

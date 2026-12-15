@@ -11,7 +11,8 @@ import type { CopyId, HistorySession, InspectedWork } from "../types";
 import "./HistoryPage.css";
 
 const PAGE_ROWS = 10;
-const PAGE_SESSIONS = 40;
+/** Events per request; the server groups them into sessions. */
+const PAGE_EVENTS = 200;
 const FILTER_DEBOUNCE_MS = 250;
 
 export type HistoryPageProps = {
@@ -70,7 +71,7 @@ export function HistoryPage({ papers, onOpenCopy, onNotice, onError, keyboardEna
 
   useEffect(() => {
     const controller = new AbortController();
-    void api.history({ kinds, ...(query === "" ? {} : { q: query }), limit: PAGE_SESSIONS }, controller.signal).then((timeline) => {
+    void api.history({ kinds, ...(query === "" ? {} : { q: query }), limit: PAGE_EVENTS }, controller.signal).then((timeline) => {
       if (controller.signal.aborted) return;
       setSessions(mergeSessions([], timeline.sessions));
       setNextBefore(cursorOf(timeline));
@@ -126,7 +127,7 @@ export function HistoryPage({ papers, onOpenCopy, onNotice, onError, keyboardEna
   const loadMore = useCallback((): void => {
     if (nextBefore === null || loadingMore.current) return;
     loadingMore.current = true;
-    void api.history({ ...nextBefore, kinds, ...(query === "" ? {} : { q: query }), limit: PAGE_SESSIONS }).then((timeline) => {
+    void api.history({ ...nextBefore, kinds, ...(query === "" ? {} : { q: query }), limit: PAGE_EVENTS }).then((timeline) => {
       setSessions((shown) => mergeSessions(shown ?? [], timeline.sessions));
       setNextBefore(cursorOf(timeline));
     }).catch((reason: unknown) => {
