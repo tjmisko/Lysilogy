@@ -295,3 +295,40 @@ export type CopyFields = {
   glossary: Shown<ModelField> | null;
   request: FieldRequest | null;
 };
+
+// ---- People and venues (`/api/people`, `/api/venues`) ---------------------------------------
+
+/** Works in one year, and how many of them are in the library. */
+export type YearCount = { year: number; work_count: number; library_count: number };
+/** A co-author by shared works, or an author at a venue by works there. */
+export type PersonCount = { person: PersonId; name: string; work_count: number };
+export type PersonVenue = { venue: VenueRef; work_count: number; first_year: number | null; last_year: number | null };
+
+export type Person = { id: PersonId; openalex: string | null; orcid: string | null; name: string; aliases: string[] };
+
+/** Every list is capped by the server; the totals say what the caps cut. */
+export type PersonDetail = {
+  person: Person;
+  timeline: YearCount[];
+  /** Oldest first: library works, then the most cited, up to 500. */
+  works: WorkCard[];
+  work_total: number;
+  coauthors: PersonCount[];
+  coauthor_total: number;
+  venues: PersonVenue[];
+};
+
+export type VenueDetail = {
+  venue: Venue;
+  timeline: YearCount[];
+  /** One window, newest first. */
+  works: Paged<WorkCard>;
+  library_works: WorkCard[];
+  authors: PersonCount[];
+};
+
+// ---- Tags and marks -----------------------------------------------------------------------
+
+export type Tag = { id: TagId; name: string; color: string; work_count: number; created_at: string; updated_at: string };
+export type MarkState = { mark: WorkMark; note: string | null; updated_at: string };
+

@@ -1,10 +1,10 @@
 // Where the graph overlay draws each work: across by year, stacked within a year by how often
 // the work is cited, the most cited nearest the middle line. Pure, so Node tests drive it.
 
-import type { NeighbourCard, Neighbourhood, WorkId, WorkMark } from "../types";
+import type { NeighbourCard, Neighbourhood, WorkCard, WorkId, WorkMark } from "../types";
 
-/** How a work relates to the work at the centre of the graph. */
-export type GraphRole = "center" | "reference" | "citing" | "both" | "distant";
+/** How a work relates to the work at the centre of the graph; `member` is a person's or venue's work. */
+export type GraphRole = "center" | "reference" | "citing" | "both" | "distant" | "member";
 export type GraphFilter = "all" | "references" | "cited-by";
 
 export type GraphNode = {
@@ -46,9 +46,23 @@ export function graphNodes(neighbourhood: Neighbourhood): GraphNode[] {
   return [node({ ...neighbourhood.start, hops: 0 }), ...neighbourhood.works.filter((card) => card.id !== center).map(node)];
 }
 
-/** The nodes a filter keeps, without works marked hidden; the centre always stays. */
-export function filterNodes(nodes: readonly GraphNode[], filter: GraphFilter): GraphNode[] {
-  const shown = nodes.filter((node) => node.role === "center" || node.mark !== "hidden");
+/** A person's or a venue's works as nodes on the year axis; a repeated work keeps its first card. */
+export function memberNodes(cards: readonly WorkCard[]): GraphNode[] {
+  const seen = new Set<WorkId>();
+  const unique = cards.filter((card) => {
+    if (seen.has(card.id)) return false;
+    seen.add(card.id);
+    return true;
+  });
+  return unique.map((card) => ({
+    id: card.id, title: card.title, year: card.year, citedBy: card.cited_by_count, inLibrary: card.in_library,
+    mark: card.mark, role: "member", hops: 0, card: { ...card, hops: 0 },
+  }));
+}
+
+/** The nodes a filter keeps, without works marked hidden unless asked; the centre always stays. */
+export function filterNodes(nodes: readonly GraphNode[], filter: GraphFilter, showHidden = false): GraphNode[] {
+  const shown = nodes.filter((node) => showHidden || node.role === "center" || node.mark !== "hidden");
   if (filter === "all") return shown;
   const keep: ReadonlySet<GraphRole> = filter === "references" ? new Set(["center", "reference", "both"]) : new Set(["center", "citing", "both"]);
   return shown.filter((node) => keep.has(node.role));

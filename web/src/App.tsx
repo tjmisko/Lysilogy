@@ -676,6 +676,8 @@ export function App() {
       }
       if (event.key !== "Escape" && event.key !== "q") return;
       if (event.key === "q" && isEditableTarget(event.target)) return;
+      // The graph's tag picker closes itself.
+      if (document.querySelector('.citation-graph[data-local-mode="true"]') !== null) return;
       // Close one layer only. Local source selection gets first refusal.
       let close: (() => void) | null = null;
       if (commandOpen) close = () => setCommandOpen(false);

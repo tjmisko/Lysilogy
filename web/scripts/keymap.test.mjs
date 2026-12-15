@@ -68,7 +68,7 @@ test('should list each chord once when a binding has alternatives', () => {
 });
 
 test('should show the history and graph contexts when the key map renders', () => {
-  assert.deepEqual(helpGroups().map((group) => group.title), ['History', 'Citation graph']);
+  assert.deepEqual(helpGroups().map((group) => group.title), ['History', 'Graph: citations, people, venues']);
 });
 
 // Drift: every key the pages handle is declared. Source scan, not behaviour: it catches a new
@@ -82,7 +82,8 @@ const withCtrl = (id) => new Set([...bare(id), ...chords(id).filter((chord) => c
 
 for (const [file, id, pattern] of [
   ['components/HistoryPage.tsx', 'history', /\bkey === "([^"]+)"/gu],
-  ['components/CitationGraph.tsx', 'graph', /\bkey === "([^"]+)"/gu],
+  ['components/CitationGraph.tsx', 'graph', /\bkey === "([^"]+)"|case "([^"]+)":/gu],
+  ['components/EntityView.tsx', 'graph', /\bkey [!=]== "([^"]+)"|case "([^"]+)":/gu],
 ]) {
   test(`should declare every key when ${file} handles it`, async () => {
     const source = await readFile(new URL(`../src/${file}`, import.meta.url), 'utf8');

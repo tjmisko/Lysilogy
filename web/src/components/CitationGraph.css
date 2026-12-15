@@ -77,3 +77,44 @@
   .citation-graph-canvas { height: 60vh; }
 }
 .citation-graph-labels text.is-local { fill: var(--context); }
+
+/* Person and venue views, tags, marks and the tag picker. */
+.citation-graph { position: relative; }
+.graph-trail span[aria-current="step"] { color: var(--signal); }
+.citation-graph-head h2 .eyebrow { margin-right: 6px; vertical-align: middle; }
+.citation-graph-controls kbd { align-self: center; color: var(--ink-faint); }
+.citation-graph-nodes circle[data-role="member"] { fill: var(--interpretation); }
+.citation-graph-nodes circle[data-mark="hidden"] { fill-opacity: 0.12; stroke-dasharray: 2 2; }
+.citation-graph-nodes .citation-graph-tag { stroke: #090a0a; stroke-width: 0.8; pointer-events: none; }
+
+.graph-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline dotted var(--ink-faint); cursor: pointer; }
+.graph-link:hover { color: var(--signal); }
+.graph-tags { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.graph-tags li { padding: 1px 7px; border: 1px solid; border-radius: 9px; font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.graph-message { position: absolute; right: clamp(14px, 2vw, 28px); bottom: 20px; margin: 0; padding: 7px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--ink-soft); font-size: 12px; }
+
+.graph-tag-picker { position: absolute; top: 80px; right: clamp(14px, 2vw, 28px); z-index: 5; display: flex; flex-direction: column; gap: 8px; width: 320px; max-height: 60vh; padding: 12px; border: 1px solid var(--line-bright, var(--line)); border-radius: 6px; background: var(--panel); box-shadow: 0 12px 30px #0008; }
+.graph-tag-picker header { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.graph-tag-picker input { padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--ink); font: inherit; }
+.graph-tag-picker ul { flex: 1; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.graph-tag-picker li { display: flex; align-items: center; gap: 7px; padding: 4px 6px; border-radius: 4px; color: var(--ink-soft); font-size: 12px; cursor: pointer; }
+.graph-tag-picker li.is-active { background: color-mix(in srgb, var(--signal) 16%, transparent); color: var(--ink); }
+.graph-tag-picker li small { margin-left: auto; color: var(--ink-faint); }
+.graph-tag-swatch { width: 9px; height: 9px; border-radius: 50%; }
+.graph-tag-picker footer { color: var(--ink-faint); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+.entity-main { display: grid; grid-template-rows: 64px minmax(0, 1fr) 190px; gap: 8px; min-height: 0; }
+.graph-year-bars { width: 100%; height: 64px; border: 1px solid var(--line); background: #090a0a; }
+.graph-year-bars rect { fill: var(--interpretation); fill-opacity: 0.55; }
+.graph-year-bars rect.is-local { fill: var(--context); fill-opacity: 0.9; }
+.graph-year-bars text { fill: var(--ink-faint); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.entity-panes { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 8px; min-height: 0; }
+.entity-pane { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--line); background: var(--panel); }
+.entity-pane.is-current { border-color: var(--signal); }
+.entity-pane h3 { margin: 0; padding: 6px 9px; border-bottom: 1px solid var(--line); color: var(--ink-faint); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .04em; text-transform: uppercase; }
+.entity-pane ol { flex: 1; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.entity-pane li { display: flex; gap: 8px; justify-content: space-between; padding: 3px 9px; color: var(--ink-soft); font-size: 12px; cursor: pointer; }
+.entity-pane li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.entity-pane li small { flex: none; color: var(--ink-faint); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.entity-pane li.is-active { background: color-mix(in srgb, var(--signal) 16%, transparent); color: var(--ink); }
+.entity-pane .quiet-message { padding: 6px 9px; }

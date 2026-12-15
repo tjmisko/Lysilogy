@@ -3,8 +3,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { historyInspectWork, recordHistory } from "../hooks/useHistoryCapture";
 import { api } from "../lib/api";
 import { filterNodes, graphNodes, layoutByYear, placeLabels, readingOrder, type GraphFilter, type GraphNode } from "../lib/citationLayout";
+import { curate, isEditable, newTagColor, nextMark, popFocus, pushFocus, toggleTag, type Curation, type Focus } from "../lib/graphFocus";
 import { paperOfWork, type LibraryPaper } from "../lib/library";
-import type { CopyId, Neighbourhood, WorkId } from "../types";
+import type { CopyId, Neighbourhood, Tag, WorkCard, WorkId, WorkMark } from "../types";
+import { PersonView, VenueView } from "./EntityView";
+import { TagPicker, TrailLine, WorkDots, WorkPanel, type GraphActions } from "./GraphPanels";
 import "./CitationGraph.css";
 
 type CitationGraphProps = {
@@ -13,12 +16,15 @@ type CitationGraphProps = {
   papers: readonly LibraryPaper[];
   keyboardEnabled: boolean;
   onOpenCopy: (copy: CopyId) => void;
+  /** `Y`: add the selected work to a reading list. */
+  onAddToList?: (card: WorkCard) => void;
 };
 
 type Load =
   | { state: "loading" }
   | { state: "error"; message: string }
   | { state: "ready"; neighbourhood: Neighbourhood };
+
 
 const CANVAS = { width: 1000, height: 560 } as const;
 /** Most works drawn: one hop is every reference and citing work; two hops is capped harder. */
@@ -30,49 +36,168 @@ const FILTERS: readonly { key: string; value: GraphFilter; label: string }[] = [
   { key: "c", value: "cited-by", label: "Cited by" },
 ];
 const ROLE_LABEL: Readonly<Record<GraphNode["role"], string>> = {
-  center: "This paper", reference: "Cited by this paper", citing: "Cites this paper", both: "Cites and is cited by this paper", distant: "Two citations away",
+  center: "This paper", reference: "Cited by this paper", citing: "Cites this paper", both: "Cites and is cited by this paper",
+  distant: "Two citations away", member: "Work",
 };
 
 function truncate(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 1).trimEnd()}…`;
 }
 
-function isEditable(target: EventTarget | null): boolean {
-  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement
-    || (target instanceof HTMLElement && target.isContentEditable);
+function failure(reason: unknown, fallback: string): string {
+  return reason instanceof Error ? reason.message : fallback;
 }
 
+
 /**
- * The graph overlay: the open paper's citation neighbourhood on a year axis. References sit
- * to the left of the paper and citing works to the right; size is how often a work is cited.
+ * The graph overlay. It starts on the open paper's citation neighbourhood and can move to any
+ * author (`p`) or venue (`v`) and from there to their works, co-authors and venues; `u` steps
+ * back. Marks (`m`) and tags (`t`) set here show at once in every view.
  */
-export function CitationGraph({ work, papers, keyboardEnabled, onOpenCopy }: CitationGraphProps) {
-  const [trail, setTrail] = useState<WorkId[]>([work]);
-  const center = trail.at(-1) ?? work;
+export function CitationGraph({ work, papers, keyboardEnabled, onOpenCopy, onAddToList }: CitationGraphProps) {
+  const [trail, setTrail] = useState<Focus[]>([{ kind: "work", id: work }]);
+  const focus = trail.at(-1) ?? { kind: "work", id: work };
+  const [curation, setCuration] = useState<Curation>(() => new Map());
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [tagging, setTagging] = useState<WorkCard | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [showHidden, setShowHidden] = useState(false);
   const [hops, setHops] = useState<1 | 2>(1);
   const [filter, setFilter] = useState<GraphFilter>("all");
-  const [loaded, setLoaded] = useState<{ key: string; load: Load } | null>(null);
-  const key = `${center}:${hops}`;
-  const load: Load = useMemo(() => loaded?.key === key ? loaded.load : { state: "loading" }, [key, loaded]);
-  const [selected, setSelected] = useState<WorkId | null>(null);
 
   useEffect(() => { recordHistory({ kind: "graph_opened", work }); }, [work]);
+  useEffect(() => {
+    const controller = new AbortController();
+    api.tags(controller.signal).then(setTags).catch(() => {
+      // Without the tag list the chips stay empty; tagging still reports its own errors.
+    });
+    return () => controller.abort();
+  }, []);
+  useEffect(() => {
+    if (message === null) return;
+    const timer = window.setTimeout(() => setMessage(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [message]);
+
+  const go = useCallback((next: Focus): void => setTrail((current) => pushFocus(current, next)), []);
+  const curated = useCallback((card: WorkCard): WorkCard => curate(card, curation), [curation]);
+  const remember = useCallback((card: WorkCard, mark: WorkMark | null, ids: readonly number[]): void => {
+    setCuration((current) => new Map(current).set(card.id, { mark, tags: [...ids] }));
+  }, []);
+
+  const cycleMark = useCallback((card: WorkCard): void => {
+    const next = nextMark(card.mark);
+    (next === null ? api.clearMark(card.id) : api.setMark(card.id, next)).then(() => {
+      remember(card, next, card.tags);
+      setMessage(next === null ? `Cleared the mark on “${truncate(card.title, 50)}”.` : `Marked “${truncate(card.title, 50)}” ${next}.${next === "hidden" ? " H shows hidden works." : ""}`);
+    }).catch((reason: unknown) => setMessage(failure(reason, "Could not set the mark.")));
+  }, [remember]);
+
+  const toggle = useCallback((card: WorkCard, tag: Tag): void => {
+    const had = card.tags.includes(tag.id);
+    (had ? api.untagWork(card.id, tag.id) : api.tagWork(card.id, tag.id)).then(() => {
+      const ids = toggleTag(card.tags, tag.id);
+      remember(card, card.mark, ids);
+      setTagging((open) => open?.id === card.id ? { ...open, tags: ids } : open);
+      setTags((current) => current.map((entry) => entry.id === tag.id ? { ...entry, work_count: entry.work_count + (had ? -1 : 1) } : entry));
+    }).catch((reason: unknown) => setMessage(failure(reason, "Could not change the tag.")));
+  }, [remember]);
+
+  const create = useCallback((card: WorkCard, name: string): void => {
+    api.createTag(name, newTagColor(tags)).then((tag) => {
+      setTags((current) => [...current, tag]);
+      toggle(card, tag);
+    }).catch((reason: unknown) => setMessage(failure(reason, "Could not create the tag.")));
+  }, [tags, toggle]);
+
+  const canOpen = useCallback((card: WorkCard): boolean => card.in_library && paperOfWork(papers, card.id) !== undefined, [papers]);
+  const openWork = useCallback((card: WorkCard): void => {
+    const paper = card.in_library ? paperOfWork(papers, card.id) : undefined;
+    if (paper !== undefined) onOpenCopy(paper.copy.id);
+    else go({ kind: "work", id: card.id });
+  }, [go, onOpenCopy, papers]);
+
+  const sharedKey = useCallback((event: KeyboardEvent, card: WorkCard | undefined): boolean => {
+    switch (event.key) {
+      case "u":
+      case "Backspace": setTrail(popFocus); return true;
+      case "H": setShowHidden((on) => !on); setMessage(showHidden ? "Hidden works are left out." : "Showing hidden works."); return true;
+    }
+    if (card === undefined) return false;
+    switch (event.key) {
+      case "m": cycleMark(card); return true;
+      case "t": setTagging(card); return true;
+      case "Y": if (onAddToList === undefined) return false; onAddToList(card); return true;
+      case "v":
+        if (card.venue === null) setMessage("This work has no venue in the graph.");
+        else go({ kind: "venue", id: card.venue.id });
+        return true;
+      case "p":
+      case "P": {
+        const author = event.key === "p" ? card.authors[0] : card.authors.at(-1);
+        if (author === undefined) setMessage("This work has no authors in the graph.");
+        else go({ kind: "person", id: author.id });
+        return true;
+      }
+    }
+    return false;
+  }, [cycleMark, go, onAddToList, showHidden]);
+
+  const actions: GraphActions = useMemo(() => ({
+    go, back: () => setTrail(popFocus), openWork, canOpen, curate: curated, cycleMark, startTagging: setTagging, addToList: onAddToList, tags, showHidden, sharedKey, trail,
+  }), [canOpen, curated, cycleMark, go, onAddToList, openWork, sharedKey, showHidden, tags, trail]);
+  const keys = keyboardEnabled && tagging === null;
+
+  return <section className="citation-graph" aria-label="Graph" data-focus={focus.kind} data-local-mode={tagging === null ? undefined : "true"}>
+    {focus.kind === "work" && <WorkGraph key={`work-${focus.id}-${trail.length}`} start={focus.id} openPaper={work}
+      actions={actions} keyboardEnabled={keys} hops={hops} onHops={setHops} filter={filter} onFilter={setFilter} />}
+    {focus.kind === "person" && <PersonView key={`person-${focus.id}-${trail.length}`} person={focus.id} actions={actions} keyboardEnabled={keys} />}
+    {focus.kind === "venue" && <VenueView key={`venue-${focus.id}-${trail.length}`} venue={focus.id} actions={actions} keyboardEnabled={keys} />}
+    {tagging !== null && <TagPicker card={curated(tagging)} tags={tags} onToggle={(tag) => toggle(curated(tagging), tag)}
+      onCreate={(name) => create(curated(tagging), name)} onClose={() => setTagging(null)} />}
+    {message !== null && <p className="graph-message" role="status">{message}</p>}
+  </section>;
+}
+
+type WorkGraphProps = {
+  start: WorkId;
+  /** The paper the reader has open. */
+  openPaper: WorkId;
+  actions: GraphActions;
+  keyboardEnabled: boolean;
+  hops: 1 | 2;
+  onHops: (hops: 1 | 2) => void;
+  filter: GraphFilter;
+  onFilter: (filter: GraphFilter) => void;
+};
+
+/** A work's citation neighbourhood on a year axis: references left, citing works right. */
+function WorkGraph({ start, openPaper, actions, keyboardEnabled, hops, onHops, filter, onFilter }: WorkGraphProps) {
+  const [loaded, setLoaded] = useState<{ key: string; load: Load } | null>(null);
+  const key = `${start}:${hops}`;
+  const load: Load = useMemo(() => loaded?.key === key ? loaded.load : { state: "loading" }, [key, loaded]);
+  const [selected, setSelected] = useState<WorkId | null>(null);
+  const { curate: curated, showHidden } = actions;
 
   useEffect(() => {
     const controller = new AbortController();
-    const requested = `${center}:${hops}`;
-    api.neighbourhood(center, hops, LIMIT[hops], controller.signal).then((neighbourhood) => {
+    const requested = `${start}:${hops}`;
+    api.neighbourhood(start, hops, LIMIT[hops], controller.signal).then((neighbourhood) => {
       setLoaded({ key: requested, load: { state: "ready", neighbourhood } });
-      setSelected(center);
+      setSelected((current) => current ?? start);
     }).catch((reason: unknown) => {
-      if (!controller.signal.aborted) {
-        setLoaded({ key: requested, load: { state: "error", message: reason instanceof Error ? reason.message : "Could not load the citation graph." } });
-      }
+      if (!controller.signal.aborted) setLoaded({ key: requested, load: { state: "error", message: failure(reason, "Could not load the citation graph.") } });
     });
     return () => controller.abort();
-  }, [center, hops]);
+  }, [start, hops]);
 
-  const nodes = useMemo(() => load.state === "ready" ? filterNodes(graphNodes(load.neighbourhood), filter) : [], [filter, load]);
+  const all = useMemo(() => {
+    if (load.state !== "ready") return [];
+    const { neighbourhood } = load;
+    return graphNodes({ ...neighbourhood, start: curated(neighbourhood.start), works: neighbourhood.works.map((card) => ({ ...curated(card), hops: card.hops })) })
+      .map((node) => ({ ...node, mark: node.card.mark }));
+  }, [curated, load]);
+  const nodes = useMemo(() => filterNodes(all, filter, showHidden), [all, filter, showHidden]);
   const order = useMemo(() => readingOrder(nodes), [nodes]);
   const layout = useMemo(() => layoutByYear(nodes, CANVAS), [nodes]);
   const byId = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
@@ -97,24 +222,10 @@ export function CitationGraph({ work, papers, keyboardEnabled, onOpenCopy }: Cit
 
   // A work counts as inspected once its panel has been open for two seconds.
   useEffect(() => {
-    if (selected === null || selected === work) return;
+    if (selected === null || selected === openPaper) return;
     const finish = historyInspectWork(selected);
     return () => { finish(); };
-  }, [selected, work]);
-
-  const recenter = useCallback((id: WorkId): void => {
-    if (id === center) return;
-    setTrail((current) => [...current, id]);
-  }, [center]);
-  const back = useCallback((): void => {
-    setTrail((current) => current.length > 1 ? current.slice(0, -1) : current);
-  }, []);
-  const open = useCallback((node: GraphNode | undefined): void => {
-    if (node === undefined) return;
-    const paper = node.inLibrary ? paperOfWork(papers, node.id) : undefined;
-    if (paper !== undefined) onOpenCopy(paper.copy.id);
-    else recenter(node.id);
-  }, [onOpenCopy, papers, recenter]);
+  }, [openPaper, selected]);
 
   useEffect(() => {
     if (!keyboardEnabled) return;
@@ -130,50 +241,47 @@ export function CitationGraph({ work, papers, keyboardEnabled, onOpenCopy }: Cit
       if (event.key === "j" || event.key === "l" || event.key === "ArrowRight" || event.key === "ArrowDown") step(1);
       else if (event.key === "k" || event.key === "h" || event.key === "ArrowLeft" || event.key === "ArrowUp") step(-1);
       else if (event.key === "G") step(order.length);
-      else if (event.key === "0") { event.preventDefault(); setSelected(center); }
-      else if (event.key === "Enter" || event.key === "o") { event.preventDefault(); open(active); }
-      else if (event.key === ".") { event.preventDefault(); if (active !== undefined) recenter(active.id); }
-      else if (event.key === "u" || event.key === "Backspace") { event.preventDefault(); back(); }
-      else if (event.key === "1" || event.key === "2") { event.preventDefault(); setHops(event.key === "1" ? 1 : 2); }
-      else if (filterKey !== undefined) { event.preventDefault(); setFilter(filterKey.value); }
+      else if (event.key === "0") { event.preventDefault(); setSelected(start); }
+      else if (event.key === "Enter" || event.key === "o") { event.preventDefault(); if (active !== undefined) actions.openWork(active.card); }
+      else if (event.key === ".") { event.preventDefault(); if (active !== undefined && active.id !== start) actions.go({ kind: "work", id: active.id }); }
+      else if (event.key === "1" || event.key === "2") { event.preventDefault(); onHops(event.key === "1" ? 1 : 2); }
+      else if (filterKey !== undefined) { event.preventDefault(); onFilter(filterKey.value); }
+      else if (actions.sharedKey(event, active?.card)) event.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, back, center, keyboardEnabled, open, order, recenter, selected]);
+  }, [actions, active, keyboardEnabled, onFilter, onHops, order, selected, start]);
 
-  const counts = useMemo(() => {
-    const all = load.state === "ready" ? graphNodes(load.neighbourhood) : [];
-    return {
-      references: all.filter((node) => node.role === "reference" || node.role === "both").length,
-      citing: all.filter((node) => node.role === "citing" || node.role === "both").length,
-      library: all.filter((node) => node.inLibrary && node.role !== "center").length,
-      hidden: all.filter((node) => node.mark === "hidden" && node.role !== "center").length,
-    };
-  }, [load]);
+  const counts = useMemo(() => ({
+    references: all.filter((node) => node.role === "reference" || node.role === "both").length,
+    citing: all.filter((node) => node.role === "citing" || node.role === "both").length,
+    library: all.filter((node) => node.inLibrary && node.role !== "center").length,
+    hidden: all.filter((node) => node.mark === "hidden" && node.role !== "center").length,
+  }), [all]);
   const centerTitle = load.state === "ready" ? load.neighbourhood.start.title : "";
-  const activePaper = active?.inLibrary === true ? paperOfWork(papers, active.id) : undefined;
+  const tagColor = useMemo(() => new Map(actions.tags.map((tag) => [tag.id, tag.color])), [actions.tags]);
 
-  return <section className="citation-graph" aria-label="Citation graph" data-work={center}>
+  return <>
     <header className="citation-graph-head">
       <div>
-        <span className="eyebrow">Citation graph{trail.length > 1 ? ` · ${trail.length - 1} step${trail.length > 2 ? "s" : ""} from the open paper` : ""}</span>
+        <TrailLine trail={actions.trail} />
         <h2>{centerTitle}</h2>
         {load.state === "ready" && <p className="citation-graph-counts">
           {counts.references} references · {counts.citing} citing works in the graph · {counts.library} in your library
-          {counts.hidden > 0 && ` · ${counts.hidden} hidden`}
+          {counts.hidden > 0 && ` · ${counts.hidden} hidden${showHidden ? " (shown)" : ""}`}
           {load.neighbourhood.truncated && <span className="citation-graph-truncated"> · showing the nearest {LIMIT[hops]}</span>}
         </p>}
       </div>
       <div className="citation-graph-controls">
         <div role="group" aria-label="Which works">
           {FILTERS.map((item) => <button key={item.value} type="button" aria-pressed={filter === item.value}
-            onClick={() => setFilter(item.value)}>{item.label} <kbd>{item.key}</kbd></button>)}
+            onClick={() => onFilter(item.value)}>{item.label} <kbd>{item.key}</kbd></button>)}
         </div>
         <div role="group" aria-label="Citation distance">
           {([1, 2] as const).map((value) => <button key={value} type="button" aria-pressed={hops === value}
-            onClick={() => setHops(value)}>{value} hop{value === 2 ? "s" : ""} <kbd>{value}</kbd></button>)}
+            onClick={() => onHops(value)}>{value} hop{value === 2 ? "s" : ""} <kbd>{value}</kbd></button>)}
         </div>
-        {trail.length > 1 && <button type="button" onClick={back}>Back <kbd>u</kbd></button>}
+        {actions.trail.length > 1 && <button type="button" onClick={actions.back}>Back <kbd>u</kbd></button>}
       </div>
     </header>
 
@@ -197,60 +305,38 @@ export function CitationGraph({ work, papers, keyboardEnabled, onOpenCopy }: Cit
               const from = layout.placements.get(citing);
               const to = layout.placements.get(cited);
               if (from === undefined || to === undefined) return null;
-              const touches = selected !== center && (citing === selected || cited === selected);
+              const touches = selected !== start && (citing === selected || cited === selected);
               return <line key={`${citing}-${cited}`} className={touches ? "is-active" : ""} x1={from.x} y1={from.y} x2={to.x} y2={to.y} />;
             })}
           </g>
-          <g className="citation-graph-nodes">
-            {nodes.map((node) => {
-              const place = layout.placements.get(node.id);
-              if (place === undefined) return null;
-              return <circle key={node.id} data-work={node.id} data-role={node.role}
-                data-mark={node.mark ?? undefined}
-                className={`${node.inLibrary ? "is-local" : ""} ${node.id === selected ? "is-active" : ""}`}
-                cx={place.x} cy={place.y} r={node.role === "center" ? place.r + 3 : place.r}
-                onClick={() => setSelected(node.id)} onDoubleClick={() => open(node)}>
-                <title>{`${node.title}${node.year === null ? "" : ` (${node.year})`}`}</title>
-              </circle>;
-            })}
-          </g>
+          <WorkDots nodes={nodes} layout={layout} selected={selected} tagColor={tagColor} onSelect={setSelected} onOpen={(node) => actions.openWork(node.card)} />
           <g className="citation-graph-labels" aria-hidden="true">
             {labels.map((label) => <text key={label.id}
-              className={label.id === selected ? "is-active" : label.id === center ? "is-center" : byId.get(label.id)?.inLibrary === true ? "is-local" : ""}
+              className={label.id === selected ? "is-active" : label.id === start ? "is-center" : byId.get(label.id)?.inLibrary === true ? "is-local" : ""}
               x={label.x} y={label.y} textAnchor={label.anchor}>{label.text}</text>)}
           </g>
         </svg>}
       </div>
 
       <aside className="citation-graph-panel" aria-label="Selected work" aria-live="polite">
-        {active === undefined ? <p className="quiet-message">Select a work with <kbd>j</kbd>/<kbd>k</kbd> or a click.</p> : <>
-          <span className="eyebrow">{ROLE_LABEL[active.role]}</span>
-          <h3>{active.title}</h3>
-          <p className="citation-graph-byline">
-            {active.card.authors.map((author) => author.name).join(", ") || "Unknown author"}
-            {active.card.author_count > active.card.authors.length && ` and ${active.card.author_count - active.card.authors.length} more`}
-          </p>
-          <dl>
-            <div><dt>Year</dt><dd>{active.year ?? "Unknown"}</dd></div>
-            {active.card.venue !== null && <div><dt>Venue</dt><dd>{active.card.venue.name}</dd></div>}
-            <div><dt>Cited by</dt><dd>{active.citedBy?.toLocaleString() ?? "Unknown"}</dd></div>
-            {active.hops > 1 && <div><dt>Distance</dt><dd>{active.hops} citations</dd></div>}
-            {active.mark !== null && <div><dt>Marked</dt><dd>{active.mark}</dd></div>}
-          </dl>
-          <div className="citation-graph-actions">
-            {activePaper !== undefined && <button type="button" onClick={() => onOpenCopy(activePaper.copy.id)}>Open paper <kbd>↵</kbd></button>}
-            {active.id !== center && <button type="button" onClick={() => recenter(active.id)}>Centre here <kbd>.</kbd></button>}
-          </div>
-          {activePaper === undefined && active.role !== "center" && <p className="quiet-message">Not in your library.</p>}
-        </>}
+        {active === undefined ? <p className="quiet-message">Select a work with <kbd>j</kbd>/<kbd>k</kbd> or a click.</p>
+          : <WorkPanel card={active.card} eyebrow={ROLE_LABEL[active.role]} tags={actions.tags} canOpen={actions.canOpen(active.card)}
+            isCenter={active.id === start} onOpen={() => actions.openWork(active.card)} onCenter={() => actions.go({ kind: "work", id: active.id })}
+            onPerson={(id) => actions.go({ kind: "person", id })} onVenue={(id) => actions.go({ kind: "venue", id })}
+            onMark={() => actions.cycleMark(active.card)} onTag={() => actions.startTagging(active.card)}
+            onAddToList={actions.addToList === undefined ? undefined : () => actions.addToList?.(active.card)}
+            extra={active.hops > 1 ? <div><dt>Distance</dt><dd>{active.hops} citations</dd></div> : undefined} />}
         <footer className="citation-graph-keys">
           <span><kbd>j</kbd>/<kbd>k</kbd> by year</span>
-          <span><kbd>0</kbd> this paper</span>
+          <span><kbd>0</kbd> centre</span>
           <span><kbd>a</kbd> <kbd>r</kbd> <kbd>c</kbd> which works</span>
           <span><kbd>1</kbd> <kbd>2</kbd> hops</span>
-          <span><kbd>Esc</kbd> close</span>
+          <span><kbd>p</kbd>/<kbd>P</kbd> first/last author</span>
+          <span><kbd>v</kbd> venue</span>
+          <span><kbd>m</kbd> mark <kbd>t</kbd> tags <kbd>H</kbd> hidden</span>
+          <span><kbd>u</kbd> back <kbd>Esc</kbd> close</span>
         </footer>
       </aside>
     </div>
-  </section>;
+  </>;
 }

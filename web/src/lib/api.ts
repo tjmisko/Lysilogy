@@ -11,7 +11,15 @@ import type {
   HistoryTimeline,
   InspectedWork,
   LibraryEntry,
+  MarkState,
   Neighbourhood,
+  PersonDetail,
+  PersonId,
+  Tag,
+  TagId,
+  VenueDetail,
+  VenueId,
+  WorkMark,
   NewHighlight,
   PageWords,
   Paged,
@@ -96,10 +104,16 @@ function queryString(entries: Record<string, string | undefined>): string {
   return text === "" ? "" : `?${text}`;
 }
 
-async function sendDelete(path: string): Promise<void> {
-  const response = await fetch(path, { method: "DELETE", headers: { Accept: "application/json" } });
+/** A request whose success has no body (204). */
+async function sendEmpty(path: string, method: "DELETE" | "PUT" = "DELETE", body?: unknown): Promise<void> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   if (!response.ok) throw await apiError(response);
 }
+
+const sendDelete = (path: string): Promise<void> => sendEmpty(path);
+const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
 
 /** The most `/pages` returns in one request. */
 export const PAGES_PER_REQUEST = 100;
@@ -160,4 +174,20 @@ export const api = {
     })}`, { signal }),
   historyInspected: (signal?: AbortSignal): Promise<InspectedWork[]> =>
     request("/api/history/inspected", { signal }),
+
+  /** Works anywhere in the graph by title or author; library works first. */
+  searchWorks: (q: string, limit = 20, signal?: AbortSignal): Promise<Paged<WorkCard>> =>
+    request(`/api/works${queryString({ q, limit: String(limit) })}`, { signal }),
+  person: (person: PersonId, since: number | null, signal?: AbortSignal): Promise<PersonDetail> =>
+    request(`/api/people/${person}${queryString({ since: since === null ? undefined : String(since) })}`, { signal }),
+  venue: (venue: VenueId, limit: number, signal?: AbortSignal): Promise<VenueDetail> =>
+    request(`/api/venues/${venue}${queryString({ limit: String(limit) })}`, { signal }),
+
+  tags: (signal?: AbortSignal): Promise<Tag[]> => request("/api/tags", { signal }),
+  createTag: (name: string, color: string): Promise<Tag> => request("/api/tags", json("POST", { name, color })),
+  tagWork: (work: WorkId, tag: TagId): Promise<void> => sendEmpty(`/api/works/${work}/tags/${tag}`, "PUT"),
+  untagWork: (work: WorkId, tag: TagId): Promise<void> => sendDelete(`/api/works/${work}/tags/${tag}`),
+  setMark: (work: WorkId, mark: WorkMark): Promise<MarkState> => request(`/api/works/${work}/mark`, json("PUT", { mark })),
+  clearMark: (work: WorkId): Promise<void> => sendDelete(`/api/works/${work}/mark`),
+
 };
