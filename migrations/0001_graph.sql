@@ -5,7 +5,9 @@ CREATE TABLE venue (
     openalex_id TEXT UNIQUE,
     issn_l TEXT UNIQUE,
     name TEXT NOT NULL,
-    kind TEXT,
+    -- OpenAlex source types.
+    kind TEXT CHECK (kind IN ('journal', 'repository', 'conference', 'ebook platform',
+        'book series', 'metadata', 'other')),
     publisher TEXT
 ) STRICT;
 
@@ -18,7 +20,11 @@ CREATE TABLE work (
     -- assertion, and the column is recomputed from the assertions.
     title TEXT NOT NULL,
     year INTEGER,
-    kind TEXT,
+    -- OpenAlex work types.
+    kind TEXT CHECK (kind IN ('article', 'book', 'book-chapter', 'dataset', 'dissertation',
+        'editorial', 'erratum', 'grant', 'letter', 'libguides', 'other', 'paratext',
+        'peer-review', 'preprint', 'reference-entry', 'report', 'retraction', 'review',
+        'standard', 'supplementary-materials')),
     abstract TEXT,
     venue_id INTEGER REFERENCES venue(id),
     cited_by_count INTEGER
@@ -71,9 +77,11 @@ CREATE TABLE cites (
     id INTEGER PRIMARY KEY,
     citing_id INTEGER NOT NULL REFERENCES work(id) ON DELETE CASCADE,
     cited_id INTEGER NOT NULL REFERENCES work(id) ON DELETE CASCADE,
-    source TEXT NOT NULL,
-    role TEXT,
-    engagement TEXT,
+    source TEXT NOT NULL CHECK (source IN
+        ('user', 'publisher', 'openalex', 'semantic_scholar', 'paper', 'model')),
+    role TEXT CHECK (role IN ('background', 'uses_method', 'uses_data', 'extends', 'supports',
+        'contrasts', 'critiques', 'compares', 'other')),
+    engagement TEXT CHECK (engagement IN ('substantive', 'perfunctory', 'not_shown')),
     UNIQUE (citing_id, cited_id),
     CHECK (citing_id <> cited_id)
 ) STRICT;

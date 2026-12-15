@@ -1,0 +1,88 @@
+//! Every closed vocabulary in the model matches the CHECK constraint of each column that
+//! stores it: each term is accepted, and text outside the vocabulary is refused.
+
+use lysilogy::Store;
+use lysilogy::model::{
+    AssertionStatus, CitationRole, CopyFormat, CopyVersion, Engagement, HighlightOrigin, ListEdgeKind,
+    ListNodeKind, ModelRunStatus, ReadingStatus, SectionKind, Source, SubjectKind, Term, VenueKind, WorkKind,
+};
+
+/// One row in every table that stores a vocabulary.
+const ROWS: &str = "
+    INSERT INTO venue (id, name) VALUES (1, 'Venue');
+    INSERT INTO work (id, title) VALUES (1, 'A'), (2, 'B');
+    INSERT INTO copy (id, work_id, sha256, path, format, added_at) VALUES (1, 1, 'h', 'a.pdf', 'pdf', 'now');
+    INSERT INTO passage (id, copy_id, page, start_word, end_word, text) VALUES (1, 1, 1, 0, 0, 'x');
+    INSERT INTO cites (id, citing_id, cited_id, source) VALUES (1, 1, 2, 'openalex');
+    INSERT INTO model_run (id, provider, model, task, prompt_version, subject_kind, subject_id, started_at, status)
+        VALUES (1, 'p', 'm', 't', '1', 'work', 1, 'now', 'running');
+    INSERT INTO section (id, copy_id, kind, ordinal, title) VALUES (1, 1, 'outline', 0, 'Intro');
+    INSERT INTO assertion (id, subject_kind, subject_id, field, value, source, created_at)
+        VALUES (1, 'work', 1, 'title', 'A', 'user', 'now');
+    INSERT INTO highlight (id, passage_id, origin, created_at) VALUES (1, 1, 'user', 'now');
+    INSERT INTO reading_state (work_id, status, updated_at) VALUES (1, 'unread', 'now');
+    INSERT INTO list (id, name, created_at) VALUES (1, 'List', 'now');
+    INSERT INTO list_node (id, list_id, kind, work_id, label, ordinal) VALUES (1, 1, 'work', 1, NULL, 0);
+    INSERT INTO list_node (id, list_id, kind, work_id, label, ordinal) VALUES (2, 1, 'topic', NULL, 'T', 1);
+    INSERT INTO list_edge (list_id, from_node, to_node, kind) VALUES (1, 1, 2, 'covers');
+";
+
+fn database() -> (tempfile::TempDir, rusqlite::Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("graph.db");
+    drop(Store::open(&path).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(ROWS).unwrap();
+    (dir, db)
+}
+
+/// Sets `table.column` to every term of `T`, then to text outside it.
+fn check<T: Term>(db: &rusqlite::Connection, table: &str, column: &str) {
+    let sql = format!("UPDATE {table} SET {column} = ?1");
+    for term in T::ALL {
+        let written = db.execute(&sql, [term.as_str()]);
+        assert!(written.is_ok(), "{table}.{column} refused {term}: {written:?}");
+    }
+    for junk in ["", "Other", "not a term", "unknown_term"] {
+        if T::ALL.iter().any(|term| term.as_str() == junk) {
+            continue;
+        }
+        assert!(db.execute(&sql, [junk]).is_err(), "{table}.{column} accepted {junk:?}");
+    }
+}
+
+#[test]
+fn should_accept_every_term_and_refuse_others_when_written_to_its_column() {
+    let (_dir, db) = database();
+    check::<VenueKind>(&db, "venue", "kind");
+    check::<WorkKind>(&db, "work", "kind");
+    check::<CopyFormat>(&db, "copy", "format");
+    check::<CopyVersion>(&db, "copy", "version");
+    check::<Source>(&db, "cites", "source");
+    check::<CitationRole>(&db, "cites", "role");
+    check::<Engagement>(&db, "cites", "engagement");
+    check::<ModelRunStatus>(&db, "model_run", "status");
+    check::<SectionKind>(&db, "section", "kind");
+    check::<SubjectKind>(&db, "assertion", "subject_kind");
+    check::<Source>(&db, "assertion", "source");
+    check::<AssertionStatus>(&db, "assertion", "status");
+    check::<HighlightOrigin>(&db, "highlight", "origin");
+    check::<ReadingStatus>(&db, "reading_state", "status");
+    check::<ListEdgeKind>(&db, "list_edge", "kind");
+}
+
+#[test]
+fn should_accept_every_list_node_kind_when_its_work_or_label_matches() {
+    let (_dir, db) = database();
+    for kind in ListNodeKind::ALL {
+        let work_id = (*kind == ListNodeKind::Work).then_some(1);
+        let written = db.execute(
+            "UPDATE list_node SET kind = ?1, work_id = ?2, label = 'L' WHERE id = 1",
+            (kind.as_str(), work_id),
+        );
+        assert!(written.is_ok(), "list_node.kind refused {kind}: {written:?}");
+    }
+    let refused =
+        db.execute("UPDATE list_node SET kind = 'paper', work_id = NULL, label = 'L' WHERE id = 1", []);
+    assert!(refused.is_err());
+}

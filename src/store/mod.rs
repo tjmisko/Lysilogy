@@ -1,22 +1,53 @@
-//! The SQLite store: opening, pragmas and migrations.
+//! The SQLite store: opening, migrations, writes and graph queries.
 
+use std::fmt;
 use std::path::Path;
 
 use rusqlite::Connection;
 
+use crate::model::{SubjectKind, WorkId};
+
+mod field;
+mod query;
+mod write;
+
+pub use field::{CitesField, Provenance, WorkField};
+pub use query::{Citation, Coauthor, Neighbour, VenueYear, WorkSummary, WorkTopic};
+pub use write::{NewPerson, NewTopic, NewVenue, NewWork, WorkIds};
+
 /// Migrations in order. The store's `user_version` is the number applied.
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_graph.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("../../migrations/0001_graph.sql")];
+
+/// A kind of row a lookup can fail to find.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Record {
+    Work,
+    Citation,
+    Assertion,
+}
+
+impl fmt::Display for Record {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Work => "work",
+            Self::Citation => "citation",
+            Self::Assertion => "assertion",
+        })
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
     Sql(#[from] rusqlite::Error),
-    #[error("{0} not found")]
-    NotFound(&'static str),
+    #[error("{record} {id} not found")]
+    NotFound { record: Record, id: i64 },
     #[error("identifiers point at different works: {0} and {1}")]
-    IdConflict(i64, i64),
-    #[error("a work cannot cite itself")]
-    SelfCitation,
+    IdConflict(WorkId, WorkId),
+    #[error("work {0} cannot cite itself")]
+    SelfCitation(WorkId),
+    #[error("assertion {assertion} names field {field:?}, which a {subject} does not have")]
+    UnknownField { assertion: i64, subject: SubjectKind, field: String },
     #[error("store schema version {found} is newer than this build supports ({supported})")]
     SchemaTooNew { found: i64, supported: i64 },
 }
@@ -24,7 +55,7 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub struct Store {
-    pub(crate) db: Connection,
+    db: Connection,
 }
 
 impl Store {

@@ -1,21 +1,31 @@
 #![allow(clippy::many_single_char_names)]
 
-use lysilogy::graph::{
-    Field, NewPerson, NewTopic, NewVenue, NewWork, PersonId, Provenance, Source, VenueId, WorkId, WorkIds,
-    normalize_arxiv, normalize_doi, normalize_openalex,
+use std::str::FromStr;
+
+use lysilogy::model::{
+    AssertionId, CitationRole, Doi, Engagement, ModelRunId, PassageId, PersonId, Source, VenueId, WorkId,
+    WorkKind, Year,
+};
+use lysilogy::store::{
+    CitesField, NewPerson, NewTopic, NewVenue, NewWork, Provenance, Record, VenueYear, WorkField, WorkIds,
+    WorkTopic,
 };
 use lysilogy::{Error, Store};
-use rusqlite::types::Value;
 
 fn store() -> Store {
     Store::open_in_memory().unwrap()
 }
 
-fn work(store: &mut Store, openalex: &str, title: &str, year: Option<i64>) -> WorkId {
+/// Parses an identifier the test knows to be valid.
+fn id<T: FromStr<Err: std::fmt::Debug>>(text: &str) -> T {
+    text.parse().unwrap()
+}
+
+fn work(store: &mut Store, openalex: &str, title: &str, year: Option<i32>) -> WorkId {
     let new = NewWork {
-        ids: WorkIds { openalex: Some(openalex.into()), ..WorkIds::default() },
+        ids: WorkIds { openalex: Some(id(openalex)), ..WorkIds::default() },
         title: title.into(),
-        year,
+        year: year.map(Year),
         ..NewWork::default()
     };
     store.upsert_work(&new, Source::OpenAlex).unwrap()
@@ -23,17 +33,13 @@ fn work(store: &mut Store, openalex: &str, title: &str, year: Option<i64>) -> Wo
 
 fn person(store: &mut Store, openalex: &str, name: &str) -> PersonId {
     store
-        .upsert_person(&NewPerson {
-            openalex: Some(openalex.into()),
-            name: name.into(),
-            ..NewPerson::default()
-        })
+        .upsert_person(&NewPerson { openalex: Some(id(openalex)), name: name.into(), ..NewPerson::default() })
         .unwrap()
 }
 
 fn venue(store: &mut Store, openalex: &str, name: &str) -> VenueId {
     store
-        .upsert_venue(&NewVenue { openalex: Some(openalex.into()), name: name.into(), ..NewVenue::default() })
+        .upsert_venue(&NewVenue { openalex: Some(id(openalex)), name: name.into(), ..NewVenue::default() })
         .unwrap()
 }
 
@@ -65,18 +71,26 @@ fn should_refuse_to_open_when_the_store_comes_from_a_newer_build() {
 // Identifiers
 
 #[test]
-fn should_normalize_identifiers_when_given_urls_prefixes_and_versions() {
-    assert_eq!(normalize_openalex("https://openalex.org/W2741809807").as_deref(), Some("W2741809807"));
-    assert_eq!(normalize_openalex("w123").as_deref(), Some("W123"));
-    assert_eq!(normalize_openalex("not an id"), None);
-    assert_eq!(normalize_openalex(""), None);
-    assert_eq!(normalize_doi("https://doi.org/10.1145/ABC.123").as_deref(), Some("10.1145/abc.123"));
-    assert_eq!(normalize_doi("doi:10.1/x").as_deref(), Some("10.1/x"));
-    assert_eq!(normalize_doi("arXiv:2101.00001"), None);
-    assert_eq!(normalize_arxiv("arXiv:2101.00001v3").as_deref(), Some("2101.00001"));
-    assert_eq!(normalize_arxiv("hep-th/9901001v2").as_deref(), Some("hep-th/9901001"));
-    assert_eq!(normalize_arxiv("2101.00001").as_deref(), Some("2101.00001"));
-    assert_eq!(normalize_arxiv("   "), None);
+fn should_match_one_work_when_identifiers_are_spelled_differently() {
+    let mut store = store();
+    let spelled = |openalex: &str, doi: &str, arxiv: &str| NewWork {
+        ids: WorkIds { openalex: Some(id(openalex)), doi: Some(id(doi)), arxiv: Some(id(arxiv)) },
+        title: "Spelled".into(),
+        ..NewWork::default()
+    };
+    let first =
+        store.upsert_work(&spelled("W2741809807", "10.1145/abc.123", "2101.00001"), Source::Paper).unwrap();
+    let second = store
+        .upsert_work(
+            &spelled(
+                "https://openalex.org/w2741809807",
+                "https://doi.org/10.1145/ABC.123",
+                "arXiv:2101.00001v3",
+            ),
+            Source::OpenAlex,
+        )
+        .unwrap();
+    assert_eq!(first, second);
 }
 
 #[test]
@@ -85,7 +99,7 @@ fn should_merge_into_one_work_when_a_later_source_adds_another_identifier() {
     let first = store
         .upsert_work(
             &NewWork {
-                ids: WorkIds { doi: Some("10.1/abc".into()), ..WorkIds::default() },
+                ids: WorkIds { doi: Some(id("10.1/abc")), ..WorkIds::default() },
                 title: "From the paper".into(),
                 ..NewWork::default()
             },
@@ -96,8 +110,8 @@ fn should_merge_into_one_work_when_a_later_source_adds_another_identifier() {
         .upsert_work(
             &NewWork {
                 ids: WorkIds {
-                    openalex: Some("https://openalex.org/W9".into()),
-                    doi: Some("https://doi.org/10.1/ABC".into()),
+                    openalex: Some(id("https://openalex.org/W9")),
+                    doi: Some(id("https://doi.org/10.1/ABC")),
                     arxiv: None,
                 },
                 title: "From OpenAlex".into(),
@@ -118,7 +132,7 @@ fn should_refuse_when_identifiers_point_at_two_different_works() {
     let b = store
         .upsert_work(
             &NewWork {
-                ids: WorkIds { doi: Some("10.1/b".into()), ..WorkIds::default() },
+                ids: WorkIds { doi: Some(id("10.1/b")), ..WorkIds::default() },
                 title: "B".into(),
                 ..NewWork::default()
             },
@@ -126,12 +140,12 @@ fn should_refuse_when_identifiers_point_at_two_different_works() {
         )
         .unwrap();
     let both = NewWork {
-        ids: WorkIds { openalex: Some("W1".into()), doi: Some("10.1/b".into()), arxiv: None },
+        ids: WorkIds { openalex: Some(id("W1")), doi: Some(id::<Doi>("10.1/b")), arxiv: None },
         title: "Confused".into(),
         ..NewWork::default()
     };
     match store.upsert_work(&both, Source::OpenAlex) {
-        Err(Error::IdConflict(x, y)) => assert_eq!((x, y), (a.0, b.0)),
+        Err(Error::IdConflict(x, y)) => assert_eq!((x, y), (a, b)),
         other => panic!("expected IdConflict, got {other:?}"),
     }
     assert_eq!(store.work(a).unwrap().title, "A");
@@ -152,16 +166,12 @@ fn should_create_separate_works_when_no_identifiers_are_given() {
 fn should_keep_the_user_value_when_lower_ranked_sources_write_later() {
     let mut store = store();
     let id = work(&mut store, "W1", "OpenAlex title", Some(2019));
-    store
-        .assert_work_field(id, Field::WorkTitle, &Value::Text("My title".into()), Source::User.into())
-        .unwrap();
+    store.assert_work_field(id, &WorkField::Title("My title".into()), Source::User.into()).unwrap();
     work(&mut store, "W1", "OpenAlex title, again", Some(2020));
-    store
-        .assert_work_field(id, Field::WorkTitle, &Value::Text("Model title".into()), Source::Model.into())
-        .unwrap();
+    store.assert_work_field(id, &WorkField::Title("Model title".into()), Source::Model.into()).unwrap();
     let summary = store.work(id).unwrap();
     assert_eq!(summary.title, "My title");
-    assert_eq!(summary.year, Some(2020), "newest value wins within one source");
+    assert_eq!(summary.year, Some(Year(2020)), "newest value wins within one source");
 }
 
 #[test]
@@ -171,25 +181,23 @@ fn should_fall_back_to_the_next_source_when_the_winning_value_is_rejected() {
     let model_year = store
         .assert_work_field(
             id,
-            Field::WorkYear,
-            &Value::Integer(1999),
+            &WorkField::Year(Year(1999)),
             Provenance { source: Source::Publisher, run_id: None, passage_id: None },
         )
         .unwrap();
-    assert_eq!(store.work(id).unwrap().year, Some(1999));
+    assert_eq!(store.work(id).unwrap().year, Some(Year(1999)));
     store.reject_assertion(model_year).unwrap();
-    assert_eq!(store.work(id).unwrap().year, Some(2019));
+    assert_eq!(store.work(id).unwrap().year, Some(Year(2019)));
 }
 
 #[test]
 fn should_keep_the_title_when_every_title_assertion_is_rejected() {
     let mut store = store();
     let id = work(&mut store, "W1", "Only title", None);
-    let assertion = store
-        .assert_work_field(id, Field::WorkTitle, &Value::Text("Only title".into()), Source::User.into())
-        .unwrap();
+    let assertion =
+        store.assert_work_field(id, &WorkField::Title("Only title".into()), Source::User.into()).unwrap();
     store.reject_assertion(assertion).unwrap();
-    store.reject_assertion(1).unwrap();
+    store.reject_assertion(AssertionId(1)).unwrap();
     assert_eq!(store.work(id).unwrap().title, "Only title");
 }
 
@@ -197,8 +205,7 @@ fn should_keep_the_title_when_every_title_assertion_is_rejected() {
 fn should_clear_an_optional_field_when_its_only_value_is_rejected() {
     let mut store = store();
     let id = work(&mut store, "W1", "Title", None);
-    let year =
-        store.assert_work_field(id, Field::WorkYear, &Value::Integer(2001), Source::Model.into()).unwrap();
+    let year = store.assert_work_field(id, &WorkField::Year(Year(2001)), Source::Model.into()).unwrap();
     store.reject_assertion(year).unwrap();
     assert_eq!(store.work(id).unwrap().year, None);
 }
@@ -206,10 +213,18 @@ fn should_clear_an_optional_field_when_its_only_value_is_rejected() {
 #[test]
 fn should_report_not_found_when_asserting_on_a_missing_work_or_assertion() {
     let mut store = store();
-    let result =
-        store.assert_work_field(WorkId(42), Field::WorkYear, &Value::Integer(1), Source::User.into());
-    assert!(matches!(result, Err(Error::NotFound("work"))));
-    assert!(matches!(store.reject_assertion(42), Err(Error::NotFound("assertion"))));
+    let result = store.assert_work_field(WorkId(42), &WorkField::Year(Year(1)), Source::User.into());
+    assert!(matches!(result, Err(Error::NotFound { record: Record::Work, id: 42 })));
+    let label = store.assert_cites_field(
+        lysilogy::model::CitesId(7),
+        CitesField::Role(CitationRole::Extends),
+        Source::User.into(),
+    );
+    assert!(matches!(label, Err(Error::NotFound { record: Record::Citation, id: 7 })));
+    assert!(matches!(
+        store.reject_assertion(AssertionId(42)),
+        Err(Error::NotFound { record: Record::Assertion, id: 42 })
+    ));
 }
 
 // Citations
@@ -230,7 +245,7 @@ fn should_keep_one_edge_when_a_citation_is_added_twice() {
 fn should_refuse_when_a_work_cites_itself() {
     let mut store = store();
     let a = work(&mut store, "W1", "A", None);
-    assert!(matches!(store.add_citation(a, a, Source::OpenAlex), Err(Error::SelfCitation)));
+    assert!(matches!(store.add_citation(a, a, Source::OpenAlex), Err(Error::SelfCitation(w)) if w == a));
 }
 
 #[test]
@@ -239,15 +254,11 @@ fn should_record_a_role_label_on_a_citation_edge() {
     let a = work(&mut store, "W1", "A", None);
     let b = work(&mut store, "W2", "B", None);
     let edge = store.add_citation(a, b, Source::OpenAlex).unwrap();
-    store
-        .assert_cites_field(edge, Field::CitesRole, &Value::Text("uses_method".into()), Source::Model.into())
-        .unwrap();
-    store
-        .assert_cites_field(edge, Field::CitesRole, &Value::Text("extends".into()), Source::User.into())
-        .unwrap();
+    store.assert_cites_field(edge, CitesField::Role(CitationRole::UsesMethod), Source::Model.into()).unwrap();
+    store.assert_cites_field(edge, CitesField::Role(CitationRole::Extends), Source::User.into()).unwrap();
     let citation = store.citation(edge).unwrap();
     assert_eq!((citation.citing, citation.cited), (a, b));
-    assert_eq!(citation.role.as_deref(), Some("extends"));
+    assert_eq!(citation.role, Some(CitationRole::Extends));
     assert_eq!(citation.engagement, None);
 }
 
@@ -315,8 +326,12 @@ fn should_list_coauthors_by_shared_works_when_filtered_by_year() {
         store.coauthors(ada, None).unwrap().into_iter().map(|c| (c.name, c.shared_works)).collect();
     assert_eq!(all, [("Bo".to_owned(), 2), ("Cy".to_owned(), 2)]);
 
-    let recent: Vec<_> =
-        store.coauthors(ada, Some(2015)).unwrap().into_iter().map(|c| (c.name, c.shared_works)).collect();
+    let recent: Vec<_> = store
+        .coauthors(ada, Some(Year(2015)))
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.name, c.shared_works))
+        .collect();
     assert_eq!(recent, [("Bo".to_owned(), 1), ("Cy".to_owned(), 1)]);
 }
 
@@ -339,15 +354,15 @@ fn should_reuse_a_person_when_found_by_orcid_or_openalex_id() {
     let mut store = store();
     let first = store
         .upsert_person(&NewPerson {
-            orcid: Some("https://orcid.org/0000-0001".into()),
+            orcid: Some(id("https://orcid.org/0000-0002-1825-0097")),
             name: "A. Lovelace".into(),
             ..NewPerson::default()
         })
         .unwrap();
     let second = store
         .upsert_person(&NewPerson {
-            openalex: Some("A7".into()),
-            orcid: Some("0000-0001".into()),
+            openalex: Some(id("A7")),
+            orcid: Some(id("0000000218250097")),
             name: "Ada Lovelace".into(),
         })
         .unwrap();
@@ -363,7 +378,7 @@ fn should_count_works_per_year_when_some_works_lack_a_year() {
     let mut store = store();
     let journal = venue(&mut store, "S1", "Journal");
     let other = venue(&mut store, "S2", "Other");
-    for (id, year, place) in [
+    for (openalex, year, place) in [
         ("W1", Some(2019), journal),
         ("W2", Some(2019), journal),
         ("W3", Some(2021), journal),
@@ -371,16 +386,24 @@ fn should_count_works_per_year_when_some_works_lack_a_year() {
         ("W5", Some(2019), other),
     ] {
         let new = NewWork {
-            ids: WorkIds { openalex: Some(id.into()), ..WorkIds::default() },
-            title: id.into(),
-            year,
+            ids: WorkIds { openalex: Some(id(openalex)), ..WorkIds::default() },
+            title: openalex.into(),
+            year: year.map(Year),
             venue: Some(place),
             ..NewWork::default()
         };
         store.upsert_work(&new, Source::OpenAlex).unwrap();
     }
-    assert_eq!(store.venue_timeline(journal).unwrap(), [(2019, 2), (2021, 1)]);
-    assert_eq!(store.venue_timeline(other).unwrap(), [(2019, 1)]);
+    let timeline = |venue| -> Vec<_> {
+        store
+            .venue_timeline(venue)
+            .unwrap()
+            .into_iter()
+            .map(|VenueYear { year, work_count }| (year.0, work_count))
+            .collect()
+    };
+    assert_eq!(timeline(journal), [(2019, 2), (2021, 1)]);
+    assert_eq!(timeline(other), [(2019, 1)]);
     assert_eq!(venue(&mut store, "https://openalex.org/S1", "Renamed"), journal);
 }
 
@@ -389,20 +412,153 @@ fn should_replace_topics_when_set_again() {
     let mut store = store();
     let paper = work(&mut store, "W1", "Paper", None);
     let t1 = store
-        .upsert_topic(&NewTopic { openalex: Some("T1".into()), name: "One".into(), ..NewTopic::default() })
+        .upsert_topic(&NewTopic { openalex: Some(id("T1")), name: "One".into(), ..NewTopic::default() })
         .unwrap();
     let t2 = store
-        .upsert_topic(&NewTopic { openalex: Some("T2".into()), name: "Two".into(), ..NewTopic::default() })
+        .upsert_topic(&NewTopic { openalex: Some(id("T2")), name: "Two".into(), ..NewTopic::default() })
         .unwrap();
     store.set_topics(paper, &[(t1, 0.9), (t2, 0.4)]).unwrap();
-    let names: Vec<_> = store.work_topics(paper).unwrap().into_iter().map(|(_, name, _)| name).collect();
+    let names: Vec<_> = store.work_topics(paper).unwrap().into_iter().map(|topic| topic.name).collect();
     assert_eq!(names, ["One", "Two"]);
     store.set_topics(paper, &[(t2, 0.5)]).unwrap();
-    assert_eq!(store.work_topics(paper).unwrap(), [(t2, "Two".to_owned(), 0.5)]);
+    assert_eq!(
+        store.work_topics(paper).unwrap(),
+        [WorkTopic { topic: t2, name: "Two".to_owned(), score: 0.5 }]
+    );
     assert_eq!(
         store
-            .upsert_topic(&NewTopic { openalex: Some("T1".into()), name: "x".into(), ..NewTopic::default() })
+            .upsert_topic(&NewTopic { openalex: Some(id("T1")), name: "x".into(), ..NewTopic::default() })
             .unwrap(),
         t1
     );
+}
+
+// Typed fields
+
+/// A store in a temporary file, and a raw connection to the same file for checking
+/// what the store wrote and for writing rows the store has no API for yet.
+fn store_on_disk() -> (tempfile::TempDir, Store, rusqlite::Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("graph.db");
+    let store = Store::open(&path).unwrap();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.pragma_update(None, "foreign_keys", true).unwrap();
+    (dir, store, raw)
+}
+
+#[test]
+fn should_store_each_field_with_its_sql_type_when_a_work_is_upserted() {
+    let (_dir, mut store, raw) = store_on_disk();
+    let journal = venue(&mut store, "S1", "Journal");
+    let new = NewWork {
+        ids: WorkIds { openalex: Some(id("W1")), doi: Some(id("10.1/A")), arxiv: Some(id("2101.00001v2")) },
+        title: "Typed".into(),
+        year: Some(Year(2020)),
+        kind: Some(WorkKind::BookChapter),
+        abstract_text: Some("An abstract.".into()),
+        venue: Some(journal),
+        cited_by_count: Some(12),
+    };
+    let work = store.upsert_work(&new, Source::OpenAlex).unwrap();
+    let row: (String, String, String, String, String, i64, i64) = raw
+        .query_row(
+            "SELECT openalex_id, doi, arxiv_id, kind, typeof(year), venue_id, cited_by_count FROM work WHERE id = ?1",
+            [work.0],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            "W1".into(),
+            "10.1/a".into(),
+            "2101.00001".into(),
+            "book-chapter".into(),
+            "integer".into(),
+            journal.0,
+            12
+        )
+    );
+    let value_types: Vec<(String, String)> = raw
+        .prepare("SELECT field, typeof(value) FROM assertion ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let expected = [
+        ("title", "text"),
+        ("year", "integer"),
+        ("kind", "text"),
+        ("abstract", "text"),
+        ("venue_id", "integer"),
+        ("cited_by_count", "integer"),
+    ];
+    assert_eq!(value_types, expected.map(|(f, t)| (f.to_owned(), t.to_owned())));
+}
+
+#[test]
+fn should_record_the_run_and_passage_when_provenance_names_them() {
+    let (_dir, mut store, raw) = store_on_disk();
+    let a = work(&mut store, "W1", "A", None);
+    let b = work(&mut store, "W2", "B", None);
+    let edge = store.add_citation(a, b, Source::OpenAlex).unwrap();
+    raw.execute_batch(
+        "INSERT INTO copy (id, work_id, sha256, path, format, added_at) VALUES (1, 1, 'h', 'a.pdf', 'pdf', 'now');
+         INSERT INTO passage (id, copy_id, page, start_word, end_word, text) VALUES (5, 1, 3, 10, 14, 'as in B');
+         INSERT INTO model_run (id, provider, model, task, prompt_version, subject_kind, subject_id, started_at, status)
+             VALUES (9, 'anthropic', 'opus', 'labels', '1', 'work', 1, 'now', 'succeeded');",
+    )
+    .unwrap();
+    let provenance =
+        Provenance { source: Source::Model, run_id: Some(ModelRunId(9)), passage_id: Some(PassageId(5)) };
+    let assertion =
+        store.assert_cites_field(edge, CitesField::Engagement(Engagement::Substantive), provenance).unwrap();
+    let stored: (String, i64, i64, String) = raw
+        .query_row(
+            "SELECT source, run_id, passage_id, status FROM assertion WHERE id = ?1",
+            [assertion.0],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, ("model".into(), 9, 5, "proposed".into()));
+    assert_eq!(store.citation(edge).unwrap().engagement, Some(Engagement::Substantive));
+
+    store.reject_assertion(assertion).unwrap();
+    assert_eq!(store.citation(edge).unwrap().engagement, None);
+
+    let missing_run = Provenance { run_id: Some(ModelRunId(404)), ..provenance };
+    let result = store.assert_cites_field(edge, CitesField::Role(CitationRole::Background), missing_run);
+    assert!(matches!(result, Err(Error::Sql(_))), "a run that does not exist is refused");
+    assert_eq!(store.citation(edge).unwrap().role, None, "nothing is written when refused");
+}
+
+#[test]
+fn should_report_the_field_when_a_rejected_assertion_names_an_unknown_one() {
+    let (_dir, mut store, raw) = store_on_disk();
+    work(&mut store, "W1", "A", None);
+    raw.execute(
+        "INSERT INTO assertion (id, subject_kind, subject_id, field, value, source, created_at) \
+         VALUES (77, 'work', 1, 'colour', 'blue', 'user', 'now')",
+        [],
+    )
+    .unwrap();
+    match store.reject_assertion(AssertionId(77)) {
+        Err(Error::UnknownField { assertion: 77, field, .. }) => assert_eq!(field, "colour"),
+        other => panic!("expected UnknownField, got {other:?}"),
+    }
+    let status: String =
+        raw.query_row("SELECT status FROM assertion WHERE id = 77", [], |row| row.get(0)).unwrap();
+    assert_eq!(status, "proposed", "the rejection is rolled back");
+}
+
+#[test]
+fn should_fail_to_read_a_label_when_the_stored_text_is_not_a_term() {
+    let (_dir, mut store, raw) = store_on_disk();
+    let a = work(&mut store, "W1", "A", None);
+    let b = work(&mut store, "W2", "B", None);
+    let edge = store.add_citation(a, b, Source::OpenAlex).unwrap();
+    let refused = raw.execute("UPDATE cites SET role = 'cites_warmly' WHERE id = ?1", [edge.0]);
+    assert!(refused.is_err(), "the schema refuses a role outside the vocabulary");
+    assert_eq!(store.citation(edge).unwrap().role, None);
 }

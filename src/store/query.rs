@@ -1,24 +1,24 @@
 //! Read-only graph queries.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, ToSql, params};
 
-use crate::graph::{CitesId, PersonId, TopicId, VenueId, WorkId};
-use crate::store::{Error, Result, Store};
+use super::{Error, Record, Result, Store};
+use crate::model::{CitationRole, CitesId, Engagement, PersonId, TopicId, VenueId, WorkId, Year};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Citation {
     pub id: CitesId,
     pub citing: WorkId,
     pub cited: WorkId,
-    pub role: Option<String>,
-    pub engagement: Option<String>,
+    pub role: Option<CitationRole>,
+    pub engagement: Option<Engagement>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkSummary {
     pub id: WorkId,
     pub title: String,
-    pub year: Option<i64>,
+    pub year: Option<Year>,
 }
 
 /// A work reached from a starting work by following citations in either direction.
@@ -36,16 +36,31 @@ pub struct Coauthor {
     pub shared_works: u32,
 }
 
+/// How many works a venue published in one year.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VenueYear {
+    pub year: Year,
+    pub work_count: u32,
+}
+
+/// A topic a work is about, with OpenAlex's score.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkTopic {
+    pub topic: TopicId,
+    pub name: String,
+    pub score: f64,
+}
+
 fn summary(row: &rusqlite::Row) -> rusqlite::Result<WorkSummary> {
-    Ok(WorkSummary { id: WorkId(row.get(0)?), title: row.get(1)?, year: row.get(2)? })
+    Ok(WorkSummary { id: row.get(0)?, title: row.get(1)?, year: row.get(2)? })
 }
 
 impl Store {
     pub fn work(&self, work: WorkId) -> Result<WorkSummary> {
         self.db
-            .query_row("SELECT id, title, year FROM work WHERE id = ?1", [work.0], summary)
+            .query_row("SELECT id, title, year FROM work WHERE id = ?1", [work], summary)
             .optional()?
-            .ok_or(Error::NotFound("work"))
+            .ok_or(Error::NotFound { record: Record::Work, id: work.0 })
     }
 
     /// Works this work cites, oldest first.
@@ -53,7 +68,7 @@ impl Store {
         self.collect(
             "SELECT w.id, w.title, w.year FROM cites c JOIN work w ON w.id = c.cited_id \
              WHERE c.citing_id = ?1 ORDER BY w.year IS NULL, w.year, w.id",
-            work.0,
+            &work,
         )
     }
 
@@ -62,7 +77,7 @@ impl Store {
         self.collect(
             "SELECT w.id, w.title, w.year FROM cites c JOIN work w ON w.id = c.citing_id \
              WHERE c.cited_id = ?1 ORDER BY w.year IS NULL, w.year, w.id",
-            work.0,
+            &work,
         )
     }
 
@@ -79,8 +94,8 @@ impl Store {
              ) \
              SELECT id, MIN(hops) AS hops FROM walk WHERE id <> ?1 GROUP BY id ORDER BY hops, id",
         )?;
-        let rows = statement.query_map(params![work.0, max_hops], |row| {
-            Ok(Neighbour { work: WorkId(row.get(0)?), hops: row.get(1)? })
+        let rows = statement.query_map(params![work, max_hops], |row| {
+            Ok(Neighbour { work: row.get(0)?, hops: row.get(1)? })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -90,13 +105,13 @@ impl Store {
         self.collect(
             "SELECT w.id, w.title, w.year FROM authorship a JOIN work w ON w.id = a.work_id \
              WHERE a.person_id = ?1 ORDER BY w.year IS NULL, w.year, w.id",
-            person.0,
+            &person,
         )
     }
 
     /// People who share a work with `person`, most shared works first. With `since`, only
     /// works from that year on count, and works without a year are left out.
-    pub fn coauthors(&self, person: PersonId, since: Option<i64>) -> Result<Vec<Coauthor>> {
+    pub fn coauthors(&self, person: PersonId, since: Option<Year>) -> Result<Vec<Coauthor>> {
         let mut statement = self.db.prepare(
             "SELECT p.id, p.name, COUNT(DISTINCT w.id) AS shared \
              FROM authorship mine \
@@ -106,20 +121,21 @@ impl Store {
              WHERE mine.person_id = ?1 AND (?2 IS NULL OR w.year >= ?2) \
              GROUP BY p.id ORDER BY shared DESC, p.name, p.id",
         )?;
-        let rows = statement.query_map(params![person.0, since], |row| {
-            Ok(Coauthor { person: PersonId(row.get(0)?), name: row.get(1)?, shared_works: row.get(2)? })
+        let rows = statement.query_map(params![person, since], |row| {
+            Ok(Coauthor { person: row.get(0)?, name: row.get(1)?, shared_works: row.get(2)? })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// How many works a venue published each year, in year order. Works without a year
     /// are left out.
-    pub fn venue_timeline(&self, venue: VenueId) -> Result<Vec<(i64, u32)>> {
+    pub fn venue_timeline(&self, venue: VenueId) -> Result<Vec<VenueYear>> {
         let mut statement = self.db.prepare(
             "SELECT year, COUNT(*) FROM work WHERE venue_id = ?1 AND year IS NOT NULL \
              GROUP BY year ORDER BY year",
         )?;
-        let rows = statement.query_map([venue.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let rows = statement
+            .query_map([venue], |row| Ok(VenueYear { year: row.get(0)?, work_count: row.get(1)? }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -128,33 +144,34 @@ impl Store {
         self.db
             .query_row(
                 "SELECT citing_id, cited_id, role, engagement FROM cites WHERE id = ?1",
-                [cites.0],
+                [cites],
                 |row| {
                     Ok(Citation {
                         id: cites,
-                        citing: WorkId(row.get(0)?),
-                        cited: WorkId(row.get(1)?),
+                        citing: row.get(0)?,
+                        cited: row.get(1)?,
                         role: row.get(2)?,
                         engagement: row.get(3)?,
                     })
                 },
             )
             .optional()?
-            .ok_or(Error::NotFound("citation"))
+            .ok_or(Error::NotFound { record: Record::Citation, id: cites.0 })
     }
 
     /// A work's topics, strongest first.
-    pub fn work_topics(&self, work: WorkId) -> Result<Vec<(TopicId, String, f64)>> {
+    pub fn work_topics(&self, work: WorkId) -> Result<Vec<WorkTopic>> {
         let mut statement = self.db.prepare(
             "SELECT t.id, t.name, wt.score FROM work_topic wt JOIN topic t ON t.id = wt.topic_id \
              WHERE wt.work_id = ?1 ORDER BY wt.score DESC, t.id",
         )?;
-        let rows =
-            statement.query_map([work.0], |row| Ok((TopicId(row.get(0)?), row.get(1)?, row.get(2)?)))?;
+        let rows = statement.query_map([work], |row| {
+            Ok(WorkTopic { topic: row.get(0)?, name: row.get(1)?, score: row.get(2)? })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    fn collect(&self, sql: &str, id: i64) -> Result<Vec<WorkSummary>> {
+    fn collect(&self, sql: &str, id: &dyn ToSql) -> Result<Vec<WorkSummary>> {
         let mut statement = self.db.prepare(sql)?;
         let rows = statement.query_map([id], summary)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
