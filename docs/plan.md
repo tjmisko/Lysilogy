@@ -14,7 +14,7 @@ Status: 2026-12-15. This repository replaces the first version (now archived as
 | P4 switch the frontend | Done, including the model fields since P3 part 2 |
 | P5 graph views and lists | Done; a graph view without an open paper is not built |
 
-Checked end to end twice, the second time after P5 (below). Production Rust is about 9,790 lines
+Checked end to end twice, the second time after P5 (below). Production Rust is about 9,820 lines
 of the 12,000 budget (non-blank, non-comment lines in `src/` before the first
 `#[cfg(test)]`).
 
@@ -420,7 +420,8 @@ every route and the UI against the real store on 127.0.0.1:7320. Screenshots are
   build. Units starting on the same page drew their labels on top of each other; they now
   stack.
 - **Search latency:** `/api/works?q=` took 30–400 ms, but 4–28 s while other builds held
-  the machine at a load average of 24–60. It is a LIKE scan over titles and author names.
+  the machine at a load average of 24–60. It was a LIKE scan over titles and author names;
+  see Work search below.
 
 ## OpenAlex refresh (2026-12-15)
 
@@ -449,6 +450,38 @@ records map onto the graph now reaches works already in it.
   written, 4.2 s wall for the whole ingest with 0 OpenAlex requests. A second replay
   (`lysilogy refresh`) wrote 0 rows in 3.1 s.
 
+## Work search (2026-12-15)
+
+`/api/works?q=` and the library's work matches use `work_search`, an FTS5 index over
+title, author names and venue name (migration 0009, see `docs/ontology.md`). A term now
+matches the start of a word rather than any substring ("ne" finds "neural", not
+"ResNet"); the venue is searched too. Ranking: library works, then bm25 (title 10,
+authors 4, venue 1), then citations. On the real store the migration took 0.4 s and
+added 6.8 MB (backup in `~/.cache/lysilogy-rebuild/graph-before-0009-2026-12-15.db`); a
+cold ingest from the response cache took 26 s against 30 s before, within noise.
+
+Release builds on 127.0.0.1:7320 against the real store, time to the full JSON reply
+(cold: the first request for the query after the server started; warm: median of 5):
+
+| Query | works before, cold / warm | works after | after, 8-job cargo build running | library before | library after |
+|---|---|---|---|---|---|
+| `neural network` | 34 / 29 ms (209 hits) | 2.8 / 2.3 ms (271) | 6.5–8.3 / 4.7 ms | 1.3 ms | 1.6 ms |
+| `levine` | 27 / 27 ms (168) | 2.2 / 1.6 ms (168) | 5.8–6.1 / 1.9–3.4 ms | 1.6 ms | 2.1 ms |
+| `ne` | 22 / 24 ms (7,034) | 7.8 / 4.7 ms (2,470) | 5.3–11 / 5.1–5.9 ms | 4.7 ms | 4.6–8.6 ms |
+| `"attention" (is) all-you* need: NEAR -` | 23 / 23 ms (0) | 0.7 / 0.8 ms (0) | 1.0–2.6 / 0.5–0.8 ms | 4.7 ms | 0.9–2.2 ms |
+| `gröbner` | 25 / 25 ms (1) | 2.5 / 0.9 ms (1) | 0.7–2.0 / 0.6 ms | 6.4 ms | 0.6–1.0 ms |
+
+Under the same cargo build the old search took 25–63 ms. One build on this 8-core machine
+did not reproduce the 4–28 s seen at a load average of 24–60; those times came from the
+per-row author scan, which the index removes. The library was already small (142 entries)
+and stays a few milliseconds. History search (131 events) answers in about 1 ms and still
+uses `LIKE`.
+
+Known ranking quirk: FTS5's bm25 normalizes by the whole row's length, so a work with
+many authors or a long venue name ranks below a shorter row with the same title words.
+"attention is all you need" puts the Vaswani paper third of three, after two longer titles
+with shorter author lists.
+
 ## What remains
 
 **P3: model fields.** Parts 1 and 2 are done. To do:
@@ -475,8 +508,7 @@ them); and list generation, which stays out of v1.
   edges, and a work only in a list response keeps the summary's missing abstract and
   topics; Semantic Scholar contexts are not ingested; authors with neither an OpenAlex ID
   nor an ORCID are skipped.
-- Server: search uses LIKE scans (30–400 ms, seconds under heavy machine load; full-text
-  search would fix it); multi-range requests get the whole file; a highlight cannot cross a
+- Server: multi-range requests get the whole file; a highlight cannot cross a
   page break; a missing file under `/assets/` gets `index.html` with 200 rather than a 404;
   `/pages` and `/text` of an unextracted copy answer 200 and empty rather than
   `not_extracted`; a highlight whose end comes before its start is refused as

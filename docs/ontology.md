@@ -104,6 +104,17 @@ that would not change, so replaying an unchanged cache twice writes nothing the 
 version the values were derived with; ingest replays the cache when it differs from
 `OPENALEX_MAPPING`, and `lysilogy refresh` replays on demand.
 
+## Search
+
+`migrations/0009_work_search.sql` adds `work_search`, an FTS5 index keyed by work ID over
+the title, the authors' names and the venue's name (the view `work_search_text`), with
+case and diacritics folded and prefix indexes for two and three characters. Triggers
+rewrite a work's row when the work is inserted, deleted or changes title or venue, and
+when a person or venue is renamed; `Store::set_authors`, the only writer of `authorship`,
+rewrites the row once after replacing the authors. `Search` turns each
+whitespace-separated term into a quoted prefix, so input is never read as FTS5 syntax.
+History search and the paths of files without a work still use `LIKE`.
+
 Model runs are recorded in `model_run` (provider, model, task, prompt version, tokens,
 cost, status); that table is also the spend ledger.
 

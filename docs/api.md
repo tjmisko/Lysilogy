@@ -23,8 +23,12 @@ yet.
 
 | Route | Returns |
 |---|---|
-| `GET /api/library?q=&offset=&limit=` | Works with a file in the library, and files with no work, by title. Each term of `q` must match a title, author or path. `{total, offset, items}` |
-| `GET /api/works?q=&offset=&limit=` | Any work in the graph by title or author; library works first, then most cited |
+| `GET /api/library?q=&offset=&limit=` | Works with a file in the library, and files with no work, by title. Each term of `q` must begin a word of a work's title, author names or venue, or be part of the path of a file with no work. `{total, offset, items}` |
+| `GET /api/works?q=&offset=&limit=` | Any work in the graph whose title, author names or venue have a word beginning with each term of `q`: library works first, then the best matches (title above authors above venue), then most cited. Without `q`, every work, library works first, then most cited |
+
+Search terms are split on whitespace (at most 8); case and diacritics are ignored, and
+quotes, `*`, `-`, `:`, parentheses and words like `NEAR` are plain text. A `q` with no
+letter or digit is treated as no `q`.
 | `GET /api/works/{work}` | Identifiers, title, year, kind, OpenAlex abstract, venue, authors, topics, copies, citation counts, reading state |
 | `GET /api/works/{work}/references` | Works it cites, oldest first, paged |
 | `GET /api/works/{work}/cited-by` | Works citing it, oldest first, paged |
