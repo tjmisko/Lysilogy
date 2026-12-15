@@ -268,6 +268,8 @@ pub struct OpenAlex {
     cache_hits: AtomicU64,
     retries: AtomicU64,
     credits: AtomicU64,
+    /// Numbers the files responses are staged in before they replace a cache entry.
+    staged: AtomicU64,
 }
 
 impl OpenAlex {
@@ -290,6 +292,7 @@ impl OpenAlex {
             cache_hits: AtomicU64::new(0),
             retries: AtomicU64::new(0),
             credits: AtomicU64::new(0),
+            staged: AtomicU64::new(0),
         })
     }
 
@@ -374,7 +377,8 @@ impl OpenAlex {
             }
             None => Value::Null,
         };
-        let staged = cached.with_extension("part");
+        // Two copies of one work can fetch the same URL at once; each stages its own file.
+        let staged = cached.with_extension(format!("{}.part", self.staged.fetch_add(1, Ordering::Relaxed)));
         let write = async {
             tokio::fs::write(&staged, body.as_deref().unwrap_or(b"null")).await?;
             tokio::fs::rename(&staged, &cached).await
