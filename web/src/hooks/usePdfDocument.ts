@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { getDocument, type PDFDocumentProxy, type PDFDocumentLoadingTask } from "pdfjs-dist";
-import "../lib/pdfWorker";
+import { PDF_ASSETS } from "../lib/pdfWorker";
 
 type Entry = { task: PDFDocumentLoadingTask; document: PDFDocumentProxy | null; users: number; releaseTimer: number | null };
 const documents = new Map<string, Entry>();
@@ -13,7 +13,7 @@ export function usePdfDocument(url: string) {
   useEffect(() => {
     let entry = documents.get(url);
     if (entry === undefined) {
-      entry = { task: getDocument({ url }), document: null, users: 0, releaseTimer: null };
+      entry = { task: getDocument({ url, ...PDF_ASSETS }), document: null, users: 0, releaseTimer: null };
       documents.set(url, entry);
     }
     const active = entry;

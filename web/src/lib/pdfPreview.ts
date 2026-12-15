@@ -1,11 +1,11 @@
 import { getDocument } from "pdfjs-dist";
-import "./pdfWorker";
+import { PDF_ASSETS } from "./pdfWorker";
 import { createPdfPreviewCache } from "./pdfPreviewCache";
 import { pdfPreviewStorage } from "./pdfPreviewStorage";
 
 async function renderPdfPreview(url: string): Promise<string> {
   // Request only the ranges needed for page one where the source supports ranges.
-  const task = getDocument({ url, disableAutoFetch: true, disableStream: true });
+  const task = getDocument({ url, disableAutoFetch: true, disableStream: true, ...PDF_ASSETS });
   let canvas: HTMLCanvasElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
