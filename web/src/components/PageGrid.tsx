@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 
 import { usePdfDocument } from "../hooks/usePdfDocument";
 import { pageSentences, type MarkableSentence, type WordRange } from "../lib/pageIndex";
 import type { ReadingIndex } from "../lib/readingIndex";
+import { unitColour, unitsOnPage, type Unit } from "../lib/modelFields";
 import type { Highlight, TextRect } from "../types";
 
 type PageGridProps = {
@@ -25,6 +26,13 @@ type PageGridProps = {
   onMarkMode: () => void;
   /** Create a highlight over `range`, or delete the reader's highlights it overlaps. */
   onToggleHighlight: (range: WordRange) => void;
+  /** Logical units drawn over the pages; empty when no model has grouped them. */
+  units: readonly Unit[];
+  onOpenUnit: (index: number) => void;
+  /** Shown above the grid: the segmentation toggle, or why there are no units. */
+  header: ReactNode;
+  /** Shown below the grid: the unit index. */
+  footer: ReactNode;
 };
 
 type PageBox = { number: number; width: number; height: number };
@@ -102,12 +110,13 @@ function PageCanvas({ document, page, darkInk }: { document: PDFDocumentProxy; p
 }
 
 /**
- * The Overview: every page of the paper at once, with the reader's highlights. Logical units
- * will be drawn over the pages once a model has produced them; until then the grid says so.
+ * The Overview: every page of the paper at once, with the reader's highlights and the
+ * logical units a model grouped them into. A unit's colour runs down the edge of its pages,
+ * and its title sits on its first page.
  */
 export function PageGrid({
   url, title, index, indexError, highlights, activePage, darkInk, showModel, showUser, markMode,
-  onActivePage, onOpenPage, onShowModel, onShowUser, onMarkMode, onToggleHighlight,
+  onActivePage, onOpenPage, onShowModel, onShowUser, onMarkMode, onToggleHighlight, units, onOpenUnit, header, footer,
 }: PageGridProps) {
   const { document, error } = usePdfDocument(url);
   const pages: PageBox[] = useMemo(() => {
@@ -188,10 +197,7 @@ export function PageGrid({
   };
 
   return <section className="atlas-shell" aria-label="Paper overview">
-    <p className="units-absent" role="note">
-      <strong>Logical units not generated yet.</strong> A model will group the pages into the paper's argument;
-      until then the Overview shows the pages and your highlights.
-    </p>
+    {header}
     <section className={`source-map ${markMode ? "is-marking" : ""}`} aria-label="Paper page map">
       <header className="source-map-header">
         <div className="source-map-controls" aria-label="Paper map controls">
@@ -224,8 +230,16 @@ export function PageGrid({
         {pages.map((page) => {
           const pageHighlights = highlights.filter((highlight) => highlight.passage.page === page.number
             && ((highlight.origin === "model" && showModel) || (highlight.origin === "user" && showUser)));
-          return <article key={page.number} className={`source-page ${page.number === activePage ? "is-active" : ""}`}
-            data-page={page.number} role="listitem" style={{ aspectRatio: `${page.width} / ${page.height}` }}>
+          const pageUnits = unitsOnPage(units, page.number);
+          const firstUnit = pageUnits[0];
+          return <article key={page.number} className={`source-page ${page.number === activePage ? "is-active" : ""} ${firstUnit === undefined ? "" : "has-unit"}`}
+            data-page={page.number} role="listitem"
+            style={{ aspectRatio: `${page.width} / ${page.height}`, ...(firstUnit === undefined ? {} : unitColour(firstUnit.ordinal)) }}>
+            {pageUnits.filter((unit) => unit.first === page.number).map((unit) => <button key={unit.id} type="button"
+              className="unit-label" style={unitColour(unit.ordinal)} tabIndex={-1}
+              onClick={() => onOpenUnit(units.indexOf(unit))} title={unit.summary ?? unit.title}>
+              {unit.title}
+            </button>)}
             {document === null ? <span className="loader" /> : <PageCanvas document={document} page={page.number} darkInk={darkInk} />}
             <div className="highlight-layer" aria-hidden="true">
               {pageHighlights.flatMap((highlight) => highlight.passage.rects.map((rect, at) => <i
@@ -290,5 +304,6 @@ export function PageGrid({
         })}
       </div>
     </section>
+    {footer}
   </section>;
 }

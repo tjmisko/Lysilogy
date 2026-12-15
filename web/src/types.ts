@@ -1,6 +1,5 @@
 // The shapes `lysilogy serve` returns (docs/api.md). IDs are the store's row IDs; times are
-// UTC RFC 3339 strings. Model fields (outline, glance fields, glossary, edge labels) are not
-// served yet, so nothing here describes them.
+// UTC RFC 3339 strings. Edge labels are not served yet.
 
 export type WorkId = number;
 export type CopyId = number;
@@ -229,3 +228,70 @@ export type HistoryQuery = {
 };
 
 export type InspectedWork = { work: WorkId; title: string; inspections: number; last_inspected: string };
+
+// Model fields (`/api/copies/{copy}/fields`)
+
+export type ModelTask = "structure" | "glance" | "glossary";
+export type PaperType = "survey" | "method" | "empirical" | "theory" | "dataset" | "position" | "replication" | "resource";
+export type ReadingDepth = "read" | "skim" | "glance";
+
+/** Copy-wide words `start_word` to `end_word` of one page, with their text. */
+export type Anchor = { page: number; start_word: number; end_word: number; text: string };
+
+/** One model call in the ledger. */
+export type ModelRun = {
+  id: number;
+  model: string;
+  task: ModelTask;
+  status: "running" | "succeeded" | "failed";
+  failure: "request" | "refusal" | "truncated" | "schema" | null;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+  cost: number | null;
+  admitted: number;
+  dropped: number;
+  batch: string | null;
+};
+
+export type TaskRuns = { task: ModelTask; latest: ModelRun | null; shown: number | null };
+
+/** A logical unit, or a printed outline entry whose parent is the unit holding it. */
+export type Section = {
+  id: number;
+  kind: "unit" | "outline";
+  ordinal: number;
+  parent: number | null;
+  level: number | null;
+  number: string | null;
+  title: string;
+  summary: string | null;
+  question: string | null;
+  page_start: number | null;
+  page_end: number | null;
+  anchor: Anchor | null;
+};
+
+export type ModelFieldValue =
+  | { field: "thesis"; value: string }
+  | { field: "paper_type"; value: PaperType }
+  | { field: "headline_result"; value: string }
+  | { field: "judgment"; value: { depth: ReadingDepth; reason: string } }
+  | { field: "glossary_term"; value: { term: string; definition: string } };
+
+export type ModelField = ModelFieldValue & { assertion: number; anchor: Anchor | null };
+
+/** The fields one run wrote. */
+export type Shown<T> = { run: number; model: string; items: T[] };
+
+export type FieldRequest = { state: "running" } | { state: "done" } | { state: "failed"; error: string };
+
+export type CopyFields = {
+  copy: CopyId;
+  work: WorkId | null;
+  tasks: TaskRuns[];
+  sections: Shown<Section> | null;
+  glance: Shown<ModelField> | null;
+  glossary: Shown<ModelField> | null;
+  request: FieldRequest | null;
+};

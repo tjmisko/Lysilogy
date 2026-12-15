@@ -60,6 +60,8 @@ type PdfReaderProps = {
   onGloss?: () => void;
   keyboardEnabled?: boolean;
   toolbarVisible?: boolean;
+  /** Only these pages, as when one logical unit is read on its own. */
+  pageRange?: { first: number; last: number };
 };
 
 type PdfPageCanvasProps = {
@@ -309,6 +311,7 @@ export function PdfReader({
   onGloss,
   keyboardEnabled = true,
   toolbarVisible = true,
+  pageRange,
 }: PdfReaderProps) {
   const { document: pdfDocument, loading, error: loadError } = usePdfDocument(url);
   const [error, setError] = useState<string | null>(null);
@@ -348,8 +351,13 @@ export function PdfReader({
 
   const pageCount = pdfDocument?.numPages ?? 1;
   const step = flow === "paged" && spread ? 2 : 1;
-  const availablePages = useMemo(() => Array.from({ length: pageCount }, (_, index) => index + 1), [pageCount]);
-  const visiblePages = flow === "continuous" ? availablePages : step === 2 && page < pageCount ? [page, page + 1] : [page];
+  const firstPage = Math.max(1, Math.min(pageCount, pageRange?.first ?? 1));
+  const lastPage = Math.max(firstPage, Math.min(pageCount, pageRange?.last ?? pageCount));
+  const availablePages = useMemo(
+    () => Array.from({ length: lastPage - firstPage + 1 }, (_, index) => firstPage + index),
+    [firstPage, lastPage],
+  );
+  const visiblePages = flow === "continuous" ? availablePages : step === 2 && page < lastPage ? [page, page + 1] : [page];
   const slotWidth = step === 2 ? Math.max(160, (containerWidth - 36) / 2) : containerWidth;
   const lastVisiblePage = visiblePages[visiblePages.length - 1] ?? page;
   const sourceTools = usePdfSourceTools({ url, copy, highlights, page, root: readerRef, markPages: flow === "paged" ? visiblePages : [readingPage - 1, readingPage, readingPage + 1, page], prefetchReady: pdfDocument !== null, onPage, onToggleHighlight });
@@ -668,7 +676,7 @@ export function PdfReader({
           <strong>{title}</strong>
         </div>
         <div className="pdf-controls">
-          {flow === "paged" && <><button type="button" onClick={() => onPage(Math.max(1, page - step))} disabled={page <= 1}>
+          {flow === "paged" && <><button type="button" onClick={() => onPage(Math.max(firstPage, page - step))} disabled={page <= firstPage}>
             <span>Prev</span>
           </button>
           <span>
@@ -676,8 +684,8 @@ export function PdfReader({
           </span>
           <button
             type="button"
-            onClick={() => onPage(Math.min(pageCount, page + step))}
-            disabled={lastVisiblePage >= pageCount}
+            onClick={() => onPage(Math.min(lastPage, page + step))}
+            disabled={lastVisiblePage >= lastPage}
           >
             <span>Next</span>
           </button>

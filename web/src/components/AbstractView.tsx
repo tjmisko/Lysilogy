@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 
 import { api } from "../lib/api";
 import { paperOfWork, type LibraryPaper } from "../lib/library";
-import type { CopyDetail, CopyId, Identification, Paged, ReadingStatus, WorkCard, WorkDetail, WorkId } from "../types";
+import { glanceOf } from "../lib/modelFields";
+import type { CopyDetail, CopyFields, CopyId, Identification, Paged, ReadingDepth, ReadingStatus, WorkCard, WorkDetail, WorkId } from "../types";
 import { PaperHeading } from "./PaperHeading";
+import { FieldsAbsent, ModelByline } from "./UnitAtlas";
 import "./AbstractView.css";
 
 type AbstractViewProps = {
@@ -15,7 +17,48 @@ type AbstractViewProps = {
   onOpenCopy: (copy: CopyId) => void;
   onReadingStatus: (status: ReadingStatus) => void;
   onContinue: () => void;
+  fields: CopyFields | null;
+  onOpenPage: (page: number) => void;
+  onRequestFields: () => void;
 };
+
+const DEPTH: Readonly<Record<ReadingDepth, string>> = {
+  read: "Read it",
+  skim: "Skim it",
+  glance: "A glance is enough",
+};
+
+/** Thesis, type, headline result with its quote, and the read/skim/glance judgment, all from a model. */
+function GlanceCard({ fields, onOpenPage, onRequest }: { fields: CopyFields | null; onOpenPage: (page: number) => void; onRequest: () => void }) {
+  const glance = glanceOf(fields);
+  const model = fields?.glance?.model;
+  if (glance === null || model === undefined) {
+    return <FieldsAbsent fields={fields} task="glance" heading="No glance fields yet" onRequest={onRequest}>
+      <p>A model reads the paper for its thesis, its type, its headline result and whether to read, skim or glance at it.</p>
+    </FieldsAbsent>;
+  }
+  const quote = glance.headline?.anchor ?? null;
+  return <article className="glance-card" aria-label="Glance fields written by a model">
+    <header>
+      <ModelByline model={model} task="glance" />
+      {glance.paperType !== null && <span className="glance-type">{glance.paperType}</span>}
+    </header>
+    {glance.thesis !== null && <p className="glance-thesis">{glance.thesis}</p>}
+    {glance.headline === null
+      ? <p className="glance-missing">No headline result: the model's quote for it was not found on the page.</p>
+      : <div className="glance-headline">
+        <span className="eyebrow">Headline result</span>
+        <p>{glance.headline.text}</p>
+        {quote !== null && <button type="button" className="glance-quote" onClick={() => onOpenPage(quote.page)}
+          title="Open the page this quote is printed on">
+          <q>{quote.text}</q> <span>p. {quote.page} →</span>
+        </button>}
+      </div>}
+    {glance.judgment !== null && <p className="glance-judgment" data-depth={glance.judgment.depth}>
+      <strong>{DEPTH[glance.judgment.depth]}.</strong> {glance.judgment.reason}
+    </p>}
+  </article>;
+}
 
 const PAGE = 25;
 const STATUSES: readonly ReadingStatus[] = ["unread", "reading", "read"];
@@ -105,7 +148,7 @@ function CitationList({ work, direction, total, papers, onOpenCopy }: {
 }
 
 /** The Abstract view: who wrote the paper, where it appeared, what it says and how it is cited. */
-export function AbstractView({ copy, work, papers, onOpenCopy, onReadingStatus, onContinue }: AbstractViewProps) {
+export function AbstractView({ copy, work, papers, onOpenCopy, onReadingStatus, onContinue, fields, onOpenPage, onRequestFields }: AbstractViewProps) {
   if (work === null) {
     return <section className="abstract-view" aria-label="Paper record">
       <PaperHeading title={copy.pdf_title ?? copy.path} authors={copy.pdf_author === null ? [] : [copy.pdf_author]} year={null} />
@@ -113,7 +156,8 @@ export function AbstractView({ copy, work, papers, onOpenCopy, onReadingStatus, 
         <header><div><span className="eyebrow">Not identified</span><h2>No OpenAlex record</h2></div></header>
         <p className="missing-abstract">
           Ingest matched no OpenAlex record to this file, so it has no authors, venue, abstract or citations.
-          The title and author above come from the PDF's own metadata.
+          The title and author above come from the PDF's own metadata. Glance fields and a glossary belong to a
+          work, so a model can give this file logical units but not those.
         </p>
       </article>
       <CopyFacts copy={copy} />
@@ -152,9 +196,7 @@ export function AbstractView({ copy, work, papers, onOpenCopy, onReadingStatus, 
         : <p>{work.abstract}</p>}
     </article>
 
-    <p className="model-fields-absent">
-      Glance fields (thesis, paper type, headline result and a read, skim or glance judgment) are not generated yet.
-    </p>
+    <GlanceCard fields={fields} onOpenPage={onOpenPage} onRequest={onRequestFields} />
 
     <section className="reading-context" aria-label="Citations">
       <article className="reading-context-card">

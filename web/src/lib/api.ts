@@ -1,5 +1,7 @@
 import type {
   CopyDetail,
+  CopyFields,
+  FieldRequest,
   CopyId,
   Highlight,
   HighlightId,
@@ -133,6 +135,12 @@ export const api = {
   /** Pages `first` to `last`, at most PAGES_PER_REQUEST of them. */
   pages: (copy: CopyId, first: number, last: number, signal?: AbortSignal): Promise<PageWords[]> =>
     request(`/api/copies/${copy}/pages${queryString({ first: String(first), last: String(last) })}`, { signal }),
+  /** The copy's model fields, each task's newest run, and any request in progress. */
+  fields: (copy: CopyId, signal?: AbortSignal): Promise<CopyFields> =>
+    request(`/api/copies/${copy}/fields`, { signal }),
+  /** Ask the server to run the model tasks the copy lacks. */
+  requestFields: (copy: CopyId): Promise<FieldRequest> =>
+    request(`/api/copies/${copy}/fields`, { method: "POST" }),
   position: (copy: CopyId, signal?: AbortSignal): Promise<Position | null> =>
     request(`/api/copies/${copy}/position`, { signal }),
   highlights: (copy: CopyId, signal?: AbortSignal): Promise<Highlight[]> =>

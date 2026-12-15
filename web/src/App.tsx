@@ -13,6 +13,8 @@ import { PageGrid } from "./components/PageGrid";
 import { PaperSwitcher } from "./components/PaperSwitcher";
 import { PdfReader } from "./components/PdfReader";
 import { PlainText } from "./components/PlainText";
+import { SectionFocus } from "./components/SectionFocus";
+import { FieldsAbsent, OutlineView, SegmentationToggle, UnitIndex } from "./components/UnitAtlas";
 import { useGlobalKeys } from "./hooks/useGlobalKeys";
 import { useHistoryCapture } from "./hooks/useHistoryCapture";
 import { useTabPhase } from "./hooks/useTabPhase";
@@ -20,9 +22,10 @@ import { api } from "./lib/api";
 import { loadCopyIndex, peekCopyIndex } from "./lib/copyIndex";
 import { copyFromHash, libraryPapers, paperOfCopy, type LibraryPaper } from "./lib/library";
 import { handleNotesPaneKey } from "./lib/notesPaneKeys";
+import { fieldsPending, outlineOf, unitOfEntry, unitsOf, unitsOnPage } from "./lib/modelFields";
 import { overlappingHighlights, type WordRange } from "./lib/pageIndex";
 import type { ReadingIndex } from "./lib/readingIndex";
-import type { CopyDetail, CopyId, Highlight, ReadingStatus, WorkDetail } from "./types";
+import type { CopyDetail, CopyFields, CopyId, Highlight, ReadingStatus, Section, WorkDetail } from "./types";
 
 type ViewMode = "abstract" | "overview" | "glossary" | "text" | "graph";
 type TextMode = "pdf" | "plain";
@@ -30,6 +33,8 @@ type Route = "home" | "history";
 
 const VIEW_ORDER: ViewMode[] = ["abstract", "overview", "glossary", "text", "graph"];
 const VIEW_STORAGE_KEY = "lysilogy.reader-view";
+/** How often the reader checks on model fields while a model works on the paper. */
+const FIELDS_POLL_MS = 10_000;
 
 /** What the reader shows of the open copy, loaded together. */
 type Opened = { copy: CopyDetail; work: WorkDetail | null };
@@ -102,6 +107,11 @@ export function App() {
   const [showModelHighlights, setShowModelHighlights] = useState(true);
   const [showUserHighlights, setShowUserHighlights] = useState(true);
   const [markMode, setMarkMode] = useState(false);
+  const [fieldsState, setFields] = useState<{ copy: CopyId; fields: CopyFields } | null>(null);
+  const [overviewMode, setOverviewMode] = useState<"units" | "outline">("units");
+  const [focusUnit, setFocusUnit] = useState<number | null>(null);
+  const [activeUnit, setActiveUnit] = useState(0);
+  const [activeOutline, setActiveOutline] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -123,6 +133,7 @@ export function App() {
   // A file with no work has no graph to show.
   const view: ViewMode = preferredView === "graph" && opened !== null && work === null ? "abstract" : preferredView;
   const title = work?.title ?? paper?.title ?? opened?.copy.path ?? "Paper";
+  const fields = fieldsState !== null && fieldsState.copy === selectedId ? fieldsState.fields : null;
 
   useHistoryCapture({
     copy: selectedId,
@@ -206,6 +217,34 @@ export function App() {
     return () => controller.abort();
   }, [selectedId]);
 
+  // The open copy's model fields, checked again while a model works on them.
+  const pending = fieldsPending(fields);
+  const [fieldsRevision, setFieldsRevision] = useState(0);
+  useEffect(() => {
+    if (selectedId === null) return;
+    const copy = selectedId;
+    const controller = new AbortController();
+    const load = (): void => {
+      api.fields(copy, controller.signal).then((loaded) => {
+        if (!controller.signal.aborted) setFields({ copy, fields: loaded });
+      }).catch((reason: unknown) => {
+        if (!controller.signal.aborted) setError(failure(reason, "Could not load the model fields"));
+      });
+    };
+    load();
+    const timer = pending ? window.setInterval(load, FIELDS_POLL_MS) : undefined;
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [selectedId, pending, fieldsRevision]);
+
+  const requestFields = useCallback((): void => {
+    const copy = selectedIdRef.current;
+    if (copy === null) return;
+    api.requestFields(copy).then(() => {
+      setNotice("Model fields requested; this paper updates when they arrive.");
+      setFieldsRevision((value) => value + 1);
+    }).catch((reason: unknown) => setError(failure(reason, "Could not request model fields")));
+  }, []);
+
   useEffect(() => {
     if (!notesOpen) return;
     const onPaneKey = (event: KeyboardEvent): void => { handleNotesPaneKey(event); };
@@ -226,6 +265,9 @@ export function App() {
       setSwitcherOpen(false);
       setCommandOpen(false);
       setMarkMode(false);
+      setFocusUnit(null);
+      setActiveUnit(0);
+      setActiveOutline(0);
       setActivePage(1);
       setPdfPage(page ?? 1);
       setView(page === null ? "abstract" : "text");
@@ -485,8 +527,46 @@ export function App() {
   });
 
   const pageCount = copyIndex?.pages.length ?? opened?.copy.page_count ?? 1;
+  const units = useMemo(() => unitsOf(fields, pageCount), [fields, pageCount]);
+  const outline = useMemo(() => outlineOf(fields), [fields]);
+  const unitOf = useCallback((entry: Section) => unitOfEntry(units, entry), [units]);
+  const focusing = view === "overview" && focusUnit !== null && units[focusUnit] !== undefined;
+  const openUnit = useCallback((unit: number): void => {
+    setActiveUnit(unit);
+    setFocusUnit(unit);
+  }, []);
+  const leaveUnitAt = useCallback((page: number): void => {
+    setFocusUnit(null);
+    openPage(page);
+  }, [openPage]);
+
+  // Model-field keys: O switches the Overview's segmentation, s opens the unit at the active
+  // page, F asks for the fields a paper lacks.
+  useEffect(() => {
+    const onFieldKey = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || isEditableTarget(event.target)) return;
+      if (home || overlayOpen || notesOpen || markMode || focusing) return;
+      if (event.target instanceof Element && event.target.closest(".notes-panel") !== null) return;
+      if (event.key === "F" && (view === "abstract" || view === "overview" || view === "glossary")) {
+        event.preventDefault(); event.stopImmediatePropagation();
+        if (!fieldsPending(fields)) requestFields();
+      } else if (event.key === "O" && view === "overview") {
+        event.preventDefault(); event.stopImmediatePropagation();
+        setOverviewMode((mode) => mode === "units" && outline.length > 0 ? "outline" : "units");
+      } else if (event.key === "s" && view === "overview" && overviewMode === "units") {
+        const unit = unitsOnPage(units, activePage)[0];
+        if (unit === undefined) return;
+        event.preventDefault(); event.stopImmediatePropagation();
+        openUnit(units.indexOf(unit));
+      }
+    };
+    window.addEventListener("keydown", onFieldKey, true);
+    return () => window.removeEventListener("keydown", onFieldKey, true);
+  });
+
   useGlobalKeys({
-    enabled: !home && !overlayOpen && view !== "glossary" && view !== "graph",
+    enabled: !home && !overlayOpen && view !== "glossary" && view !== "graph" && !focusing
+      && !(view === "overview" && overviewMode === "outline"),
     activePage,
     pageCount,
     view,
@@ -603,7 +683,8 @@ export function App() {
       else if (help) close = () => setHelp(false);
       else {
         if (quitLocalMode()) { event.preventDefault(); event.stopImmediatePropagation(); return; }
-        if (markMode) close = () => setMarkMode(false);
+        if (focusing) close = () => setFocusUnit(null);
+        else if (markMode) close = () => setMarkMode(false);
         else if (notesOpen) close = () => { requestNotesClose(); };
         else if (!home && view !== "overview") close = () => setView("overview");
         else if (!home) close = () => openHome();
@@ -613,7 +694,7 @@ export function App() {
     };
     window.addEventListener("keydown", onReaderKey, true);
     return () => window.removeEventListener("keydown", onReaderKey, true);
-  }, [commandOpen, help, home, markMode, notesOpen, openHome, openNotes, overlayOpen, readingPdf, requestNotesClose, route, switcherOpen, view]);
+  }, [commandOpen, focusing, help, home, markMode, notesOpen, openHome, openNotes, overlayOpen, readingPdf, requestNotesClose, route, switcherOpen, view]);
 
   const byline = useMemo(() => {
     if (paper === undefined) return "";
@@ -685,7 +766,33 @@ export function App() {
               onOpenCopy={(copy) => selectPaper(copy)}
               onReadingStatus={setReadingStatus}
               onContinue={() => setView("overview")}
+              fields={fields}
+              onOpenPage={openPage}
+              onRequestFields={requestFields}
             />
+          ) : focusing ? (
+            <SectionFocus
+              copy={selectedId}
+              url={api.copyFile(selectedId)}
+              title={title}
+              model={fields?.sections?.model ?? ""}
+              units={units}
+              index={focusUnit}
+              highlights={copyHighlights}
+              darkInk={darkInk}
+              keyboardEnabled={!overlayOpen && !notesOpen}
+              toolbarVisible
+              onToggleHighlight={toggleHighlight}
+              onToggleInk={() => setDarkInk((value) => !value)}
+              onUnit={openUnit}
+              onFullPaper={leaveUnitAt}
+            />
+          ) : view === "overview" && overviewMode === "outline" ? (
+            <section className="atlas-shell" aria-label="Paper overview">
+              <SegmentationToggle mode={overviewMode} onMode={setOverviewMode} outlineCount={outline.length} unitCount={units.length} />
+              <OutlineView outline={outline} units={units} unitOf={unitOf} active={activeOutline} onActive={setActiveOutline}
+                onOpenUnit={openUnit} onOpenPage={openPage} keyboardEnabled={!overlayOpen && !notesOpen} />
+            </section>
           ) : view === "overview" ? (
             <PageGrid
               key={selectedId}
@@ -705,9 +812,20 @@ export function App() {
               onShowUser={() => setShowUserHighlights((value) => !value)}
               onMarkMode={() => setMarkMode((value) => !value)}
               onToggleHighlight={toggleHighlight}
+              units={units}
+              onOpenUnit={openUnit}
+              header={units.length > 0
+                ? <SegmentationToggle mode={overviewMode} onMode={setOverviewMode} outlineCount={outline.length} unitCount={units.length} />
+                : <FieldsAbsent fields={fields} task="structure" heading="No logical units yet" onRequest={requestFields}>
+                  <p>A model groups the pages into the steps of the paper's argument. Until it has, the Overview shows the pages and your highlights.</p>
+                </FieldsAbsent>}
+              footer={units.length > 0 && <>
+                <p className="unit-index-hint"><kbd>s</kbd> read the unit at the selected page · <kbd>O</kbd> printed outline</p>
+                <UnitIndex units={units} active={activeUnit} onOpen={openUnit} />
+              </>}
             />
           ) : view === "glossary" ? (
-            <GlossaryView title={title} />
+            <GlossaryView title={title} fields={fields} onOpenPage={openPage} onRequest={requestFields} />
           ) : view === "graph" && work !== null ? (
             <CitationGraph
               key={work.id}

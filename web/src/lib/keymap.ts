@@ -87,6 +87,7 @@ const READER: KeyContext = {
     { keys: ["Enter", "o"], action: "Open" },
     { keys: ["m", "p", "f", "2", "W", "H", "P", "R", "I", "C", "U", "+", "-"], action: "Reader controls" },
     { keys: ["T", "E", "?", ":"], action: "Application panels" },
+    { keys: ["O", "s", "F"], action: "Overview outline, read the unit at the page, request model fields" },
     { keys: ["q", "Escape"], action: "Back" },
   ],
 };
