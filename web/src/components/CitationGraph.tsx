@@ -134,6 +134,15 @@ export function CitationGraph({ work, papers, keyboardEnabled, onOpenCopy, onAdd
         return true;
       case "p":
       case "P": {
+        // A card lists only the first few authors; the last one then comes from the work itself.
+        if (event.key === "P" && card.author_count > card.authors.length) {
+          api.work(card.id).then((detail) => {
+            const last = detail.authors.at(-1);
+            if (last === undefined) setMessage("This work has no authors in the graph.");
+            else go({ kind: "person", id: last.id });
+          }).catch((reason: unknown) => setMessage(failure(reason, "Could not load the work's authors.")));
+          return true;
+        }
         const author = event.key === "p" ? card.authors[0] : card.authors.at(-1);
         if (author === undefined) setMessage("This work has no authors in the graph.");
         else go({ kind: "person", id: author.id });

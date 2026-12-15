@@ -33,6 +33,7 @@ type WorkPanelProps = {
 /** The selected work in any graph view: what it is, where it leads, and its tags and mark. */
 export function WorkPanel(props: WorkPanelProps) {
   const { card } = props;
+  const venue = card.venue;
   return <>
     <span className="eyebrow">{props.eyebrow}</span>
     <h3>{card.title}</h3>
@@ -45,8 +46,8 @@ export function WorkPanel(props: WorkPanelProps) {
     </p>
     <dl>
       <div><dt>Year</dt><dd>{card.year ?? "Unknown"}</dd></div>
-      {card.venue !== null && <div><dt>Venue</dt><dd>
-        <button type="button" className="graph-link" title="Open this venue (v)" onClick={() => props.onVenue(card.venue?.id ?? 0)}>{card.venue.name}</button>
+      {venue !== null && <div><dt>Venue</dt><dd>
+        <button type="button" className="graph-link" title="Open this venue (v)" onClick={() => props.onVenue(venue.id)}>{venue.name}</button>
       </dd></div>}
       <div><dt>Cited by</dt><dd>{card.cited_by_count?.toLocaleString() ?? "Unknown"}</dd></div>
       {props.extra}
