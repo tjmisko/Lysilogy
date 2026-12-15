@@ -180,6 +180,12 @@ fn blank(texts: &[&str]) -> bool {
     texts.iter().any(|text| text.trim().is_empty())
 }
 
+/// Whether a title has at least `MIN_HEADING_CHARS` letters and digits, so that a
+/// placeholder such as `x` fails.
+fn named(title: &str) -> bool {
+    title.chars().filter(|c| c.is_alphanumeric()).count() >= MIN_HEADING_CHARS
+}
+
 /// Admission's view of a paper, counting what it keeps and drops.
 struct Checker<'a> {
     paper: &'a PaperText<'a>,
@@ -217,8 +223,8 @@ impl Checker<'_> {
         let mut ranges = Vec::with_capacity(reply.units.len());
         let mut next_entry = 0;
         for (at, unit) in reply.units.into_iter().enumerate() {
-            if blank(&[&unit.title, &unit.synthesis, &unit.question]) {
-                return Err(format!("unit {at} has an empty title, synthesis or question"));
+            if blank(&[&unit.synthesis, &unit.question]) || !named(&unit.title) {
+                return Err(format!("unit {at} has a placeholder title or an empty synthesis or question"));
             }
             if unit.page_start > unit.page_end || self.past_end(unit.page_end) {
                 return Err(format!("unit {at} spans pages {} to {}", unit.page_start, unit.page_end));
@@ -611,6 +617,8 @@ mod tests {
             STRUCTURE.replace(r#""page":2,"#, r#""page":0,"#),
             STRUCTURE.replace(r#""level":1,"page":2"#, r#""level":0,"page":2"#),
             STRUCTURE.replace(r#""title":"Claim""#, r#""title":" ""#),
+            STRUCTURE.replace(r#""title":"Claim""#, r#""title":"x""#),
+            STRUCTURE.replace(r#""title":"Claim""#, r#""title":"—…""#),
             STRUCTURE.replace(r#""units":["#, r#""extra":1,"units":["#),
             r#"{"outline":[],"units":[]}"#.to_owned(),
             "not json".to_owned(),
