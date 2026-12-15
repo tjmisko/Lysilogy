@@ -17,8 +17,8 @@ export type EdgeRef = { from: string; to: string; kind: ListEdgeKind };
 export type ListActions = {
   setStatus: (workId: string, status: ReadingStatus) => Promise<void>;
   setNote: (nodeId: string, note: string | null) => Promise<void>;
-  /** Removes the node; `undo` brings it back. One level. */
-  remove: (nodeId: string) => Promise<void>;
+  /** Removes the node; `undo` brings it back. One level. True when it was removed. */
+  remove: (nodeId: string) => Promise<boolean>;
   undo: () => Promise<boolean>;
   /** An exact permutation of every node id. */
   reorder: (nodeIds: string[]) => Promise<void>;
@@ -140,17 +140,16 @@ export function useListDetail(list: ListId) {
         await refresh();
       });
     },
-    remove: async (nodeId) => {
-      await run(async () => {
-        const id = Number(nodeId);
-        const node = detailRef.current?.nodes.find((entry) => entry.id === id);
-        if (node === undefined) return;
-        const edges = detailRef.current?.edges.filter((edge) => edge.from === id || edge.to === id) ?? [];
-        await api.removeListNode(list, id);
-        removed.current = { node, edges };
-        await refresh();
-      });
-    },
+    remove: async (nodeId) => (await run(async () => {
+      const id = Number(nodeId);
+      const node = detailRef.current?.nodes.find((entry) => entry.id === id);
+      if (node === undefined) return false;
+      const edges = detailRef.current?.edges.filter((edge) => edge.from === id || edge.to === id) ?? [];
+      await api.removeListNode(list, id);
+      removed.current = { node, edges };
+      await refresh();
+      return true;
+    })) === true,
     undo: async () => {
       const result = await run(async () => {
         const pending = removed.current;

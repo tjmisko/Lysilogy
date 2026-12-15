@@ -184,9 +184,9 @@ export function ListPage({ list, view, keyboardEnabled, papers, onView, onBack, 
     if (node === null) return;
     const next = selectionAfterRemoval(ids, cursor ?? node.id);
     const title = titleOfNode(node);
+    if (!await actions.remove(node.id)) return;
     if (viewState.cutId === node.id) patchView({ cutId: null });
     if (panelNodeId === node.id) setPanelNodeId(null);
-    await actions.remove(node.id);
     setSelectedId(next);
     notify(`Removed “${title}”. Press u to undo.`);
   }, [actions, cursor, ids, node, notify, panelNodeId, patchView, viewState.cutId]);
