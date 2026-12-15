@@ -343,7 +343,7 @@ the store (`~/.cache/lysilogy-rebuild/p5-data`); screenshots are in
   50). `/api/venues/{id}` adds library works (at most 200) and the 50 authors with the most
   works there. On the real store the busiest person (Sergey Levine, 158 works) reads in 13 ms
   (80 kB); arXiv (2,975 works) in 37 ms, 59 ms with 500 works in the window.
-- **Graph overlay:** from any work, `p`/`P` open its first or last listed author and `v` its
+- **Graph overlay:** from any work, `p`/`P` open its first or last author and `v` its
   venue (names in the panel are links too). A person view draws works per year, the works on
   the year axis, and lists of co-authors (`s` narrows them to the last ten, five or two years)
   and venues; a venue view draws its newest 500 works, the library's works there and its
@@ -356,7 +356,7 @@ the store (`~/.cache/lysilogy-rebuild/p5-data`); screenshots are in
 - **Reading lists:** restored from commit e4e1499 onto the list routes: the index (`g l`,
   `:lists`), five views (Sequence, Topics, Timeline, Graph, Next up), the old keyboard map,
   add by name from graph search, add from references or citing works, `Y` and `M` from the
-  reader and the graph, and the `:list`, `:list-new`, `:delete-list` and `:order` commands.
+  reader and the graph, and the `:list`, `:list-new`, `:delete-list` (exact name only) and `:order` commands.
   Dropped with their features: generation, claim verification, review of proposed items,
   acquisition, seeds and context links. Undo after `x` keeps the node and its edges in the
   browser and puts them back. The Timeline shows one column per year with the gap noted.
