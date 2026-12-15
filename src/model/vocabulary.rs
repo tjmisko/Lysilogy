@@ -1,0 +1,264 @@
+//! Closed vocabularies. Each term's text is exactly what the schema's CHECK constraint
+//! allows, and the same text is used in JSON.
+
+use std::fmt;
+use std::str::FromStr;
+
+/// A closed vocabulary stored as text.
+pub trait Term: Copy + Eq + fmt::Display + FromStr<Err = UnknownTerm> + 'static {
+    /// Every term, in declaration order.
+    const ALL: &'static [Self];
+
+    fn as_str(self) -> &'static str;
+}
+
+/// Text that is not a term of the vocabulary it was parsed as.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{input:?} is not a {vocabulary}")]
+pub struct UnknownTerm {
+    pub vocabulary: &'static str,
+    pub input: String,
+}
+
+macro_rules! vocabulary {
+    ($(
+        $(#[$meta:meta])*
+        $name:ident ($label:literal) { $($(#[$variant_meta:meta])* $variant:ident = $text:literal),+ $(,)? }
+    )*) => {$(
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum $name {
+            $($(#[$variant_meta])* $variant),+
+        }
+
+        impl Term for $name {
+            const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = UnknownTerm;
+
+            fn from_str(text: &str) -> Result<Self, UnknownTerm> {
+                match text {
+                    $($text => Ok(Self::$variant),)+
+                    _ => Err(UnknownTerm { vocabulary: $label, input: text.to_owned() }),
+                }
+            }
+        }
+
+        text_codec!($name);
+    )*};
+}
+
+vocabulary! {
+    /// What kind of publication a work is. The terms are OpenAlex's work types, so ingest
+    /// stores OpenAlex's `type` as given.
+    WorkKind ("work kind") {
+        Article = "article",
+        Book = "book",
+        BookChapter = "book-chapter",
+        Dataset = "dataset",
+        Dissertation = "dissertation",
+        Editorial = "editorial",
+        Erratum = "erratum",
+        Grant = "grant",
+        Letter = "letter",
+        Libguides = "libguides",
+        Other = "other",
+        Paratext = "paratext",
+        PeerReview = "peer-review",
+        Preprint = "preprint",
+        ReferenceEntry = "reference-entry",
+        Report = "report",
+        Retraction = "retraction",
+        Review = "review",
+        Standard = "standard",
+        SupplementaryMaterials = "supplementary-materials",
+    }
+
+    /// What kind of venue publishes works. The terms are OpenAlex's source types; a
+    /// preprint server is a repository.
+    VenueKind ("venue kind") {
+        Journal = "journal",
+        Repository = "repository",
+        Conference = "conference",
+        EbookPlatform = "ebook platform",
+        BookSeries = "book series",
+        Metadata = "metadata",
+        Other = "other",
+    }
+
+    /// The file format of a copy.
+    CopyFormat ("copy format") {
+        Pdf = "pdf",
+        Epub = "epub",
+    }
+
+    /// Which version of a work a copy holds.
+    CopyVersion ("copy version") {
+        Preprint = "preprint",
+        Published = "published",
+        Unknown = "unknown",
+    }
+
+    /// Why a work cites another.
+    CitationRole ("citation role") {
+        Background = "background",
+        UsesMethod = "uses_method",
+        UsesData = "uses_data",
+        Extends = "extends",
+        Supports = "supports",
+        Contrasts = "contrasts",
+        Critiques = "critiques",
+        Compares = "compares",
+        Other = "other",
+    }
+
+    /// How much a citing work does with the work it cites.
+    Engagement ("citation engagement") {
+        /// Takes a method, data or result from it, tests, extends or disputes it, or
+        /// measures against it.
+        Substantive = "substantive",
+        /// Mentions it in passing, often as one of several works in one bracket.
+        Perfunctory = "perfunctory",
+        /// The citing passages do not show why it is cited.
+        NotShown = "not_shown",
+    }
+
+    /// Where a value came from, in order of precedence: the first wins when sources
+    /// disagree.
+    Source ("source") {
+        User = "user",
+        Publisher = "publisher",
+        OpenAlex = "openalex",
+        SemanticScholar = "semantic_scholar",
+        Paper = "paper",
+        Model = "model",
+    }
+
+    /// Whether an assertion has been reviewed.
+    AssertionStatus ("assertion status") {
+        Proposed = "proposed",
+        Accepted = "accepted",
+        Rejected = "rejected",
+    }
+
+    /// The kind of node an assertion describes.
+    SubjectKind ("assertion subject") {
+        Work = "work",
+        Cites = "cites",
+        Person = "person",
+        Venue = "venue",
+    }
+
+    /// A printed outline entry or a logical unit of a copy.
+    SectionKind ("section kind") {
+        Outline = "outline",
+        Unit = "unit",
+    }
+
+    /// How far the user has read a work.
+    ReadingStatus ("reading status") {
+        Unread = "unread",
+        Reading = "reading",
+        Read = "read",
+    }
+
+    /// What a node of a reading list stands for.
+    ListNodeKind ("list node kind") {
+        Work = "work",
+        Topic = "topic",
+        Claim = "claim",
+    }
+
+    /// How two nodes of a reading list relate.
+    ListEdgeKind ("list edge kind") {
+        Prerequisite = "prerequisite",
+        Covers = "covers",
+        Subtopic = "subtopic",
+    }
+
+    /// The state of one model call.
+    ModelRunStatus ("model run status") {
+        Running = "running",
+        Succeeded = "succeeded",
+        Failed = "failed",
+    }
+
+    /// Who made a highlight.
+    HighlightOrigin ("highlight origin") {
+        User = "user",
+        Model = "model",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trips<T: Term + fmt::Debug>() {
+        for term in T::ALL {
+            assert_eq!(term.as_str().parse::<T>().unwrap(), *term);
+            assert_eq!(term.to_string(), term.as_str());
+        }
+    }
+
+    #[test]
+    fn should_parse_every_term_back_when_printed() {
+        round_trips::<WorkKind>();
+        round_trips::<VenueKind>();
+        round_trips::<CopyFormat>();
+        round_trips::<CopyVersion>();
+        round_trips::<CitationRole>();
+        round_trips::<Engagement>();
+        round_trips::<Source>();
+        round_trips::<AssertionStatus>();
+        round_trips::<SubjectKind>();
+        round_trips::<SectionKind>();
+        round_trips::<ReadingStatus>();
+        round_trips::<ListNodeKind>();
+        round_trips::<ListEdgeKind>();
+        round_trips::<ModelRunStatus>();
+        round_trips::<HighlightOrigin>();
+    }
+
+    #[test]
+    fn should_refuse_a_term_when_its_case_spacing_or_spelling_differs() {
+        for text in ["Background", " background", "background ", "uses-method", "", "backgröund"] {
+            let error = text.parse::<CitationRole>().unwrap_err();
+            assert_eq!(error.input, text);
+            assert_eq!(error.vocabulary, "citation role");
+        }
+        assert!("journal article".parse::<WorkKind>().is_err());
+    }
+
+    #[test]
+    fn should_use_the_stored_text_when_serializing_to_json() {
+        assert_eq!(serde_json::to_string(&Engagement::NotShown).unwrap(), "\"not_shown\"");
+        assert_eq!(serde_json::to_string(&VenueKind::BookSeries).unwrap(), "\"book series\"");
+        assert_eq!(serde_json::from_str::<WorkKind>("\"book-chapter\"").unwrap(), WorkKind::BookChapter);
+        assert!(serde_json::from_str::<Source>("\"OpenAlex\"").is_err());
+        assert!(serde_json::from_str::<Source>("3").is_err());
+    }
+
+    #[test]
+    fn should_refuse_unknown_text_when_read_from_sql() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let read = |sql: &str| db.query_row(sql, [], |row| row.get::<_, ReadingStatus>(0));
+        assert_eq!(read("SELECT 'reading'").unwrap(), ReadingStatus::Reading);
+        assert!(read("SELECT 'skimmed'").is_err());
+        assert!(read("SELECT 1").is_err());
+    }
+}
