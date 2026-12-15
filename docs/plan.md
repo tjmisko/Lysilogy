@@ -45,14 +45,14 @@ as fields with provenance.
 - Ingest pulls OpenAlex metadata with no model calls, so the whole library is a graph
   before any model runs.
 - Models: capable models over HTTP APIs only. Opus 5.5 is the default through the
-  Anthropic API. Sonnet 5.5 (Anthropic) and DeepSeek v4.1 Flash 1217 (OpenRouter) are
+  Anthropic API. Sonnet 5.5 (Anthropic) and DeepSeek v4.1 Flash 1214 (OpenRouter; the user's "1217" was a typo, confirmed 2026-12-15) are
   compared against it in P3, field by field. Roughly $0.20–0.40 per paper on Opus 5.5 is
   acceptable.
 - Kept from the frontend: nearly all of it, including Vim notes. Dropped: experiments,
   review, grading, and the provenance Sources dialog.
 - All four reader views must work when the frontend switches to the new backend.
   Overview is the key feature, Text is essential, Abstract is easy, and Glossary matters least.
-- Size budget: 12k lines of production Rust.
+- Size heuristic: about 12k lines of production Rust, to cut the first version by 80-90%; not strict (2026-12-15).
 
 ## Ontology, v1 (accepted 2026-12-15)
 
@@ -115,7 +115,7 @@ One provider interface with two implementations: the Anthropic Messages API and
 OpenRouter's chat completions. The PDF document block and prompt caching are Anthropic
 features, so OpenRouter models get page-marked text instead; the comparison reports that
 difference rather than hiding it. Compare Opus 5.5, Sonnet 5.5 and DeepSeek v4.1 Flash
-1217 on the same papers and fields for quality, cost and time.
+1214 on the same papers and fields for quality, cost and time.
 Done when Overview fields and glance fields exist for all library papers, with cost and
 time per paper measured, the three models compared, and a sample graded.
 

@@ -6,9 +6,9 @@ phases, their exit checks, and the decisions behind them.
 
 ## Hard rules
 
-- **Size budget: 12,000 lines of production Rust**, tests excluded. Before adding a module,
-  check `tokei src` and say how many lines the change adds. Going over the budget means
-  stopping to rethink, not raising it.
+- **Size heuristic: about 12,000 lines of production Rust**, tests excluded. It exists to
+  keep the rebuild 80-90% smaller than the first version, not as a hard cap. Say how many
+  lines a change adds, prefer deleting code to adding it, and justify growth past 12k.
 - **One store:** a single SQLite file. No Postgres, no per-paper JSON files as a source of truth.
 - **Models over HTTP APIs only:** the Anthropic Messages API (default) and OpenRouter
   (for comparing models), behind one interface. No Codex or Claude CLI subprocesses, no
