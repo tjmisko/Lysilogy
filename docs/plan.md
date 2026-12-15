@@ -220,3 +220,9 @@ list routes. The legacy browser smoke scripts mocked the old routes and were rem
 Checked in Chromium against `lysilogy serve` on a copy of the store: two papers through
 all five views, a highlight created in Text and removed from Overview, the notes panel,
 the graph at one and two hops, an unidentified file and the history page.
+
+Review fixes: an event naming only a copy is stored under the copy's work, so history
+titles and title search cover visits opened from a link; the browser counts words with
+Unicode White_Space as the server does; the graph leaves out works marked hidden, fades
+downplayed ones and labels pinned ones first; DOI links are escaped; the key map lists
+only the keys that remain.
