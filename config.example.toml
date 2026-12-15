@@ -32,10 +32,11 @@ api_key_file = "~/.secrets/openrouter_api_key"
 
 # The model for each task: opus (Claude Opus 5.5), sonnet (Claude Sonnet 5.5) or
 # deepseek (DeepSeek V4.1 Flash 1214 through OpenRouter). A task left out uses opus.
+# These defaults come from docs/experiment-reports/2026-12-15-model-comparison.md.
 [models]
-structure = "opus"
-glance = "opus"
-glossary = "opus"
+structure = "deepseek"
+glance = "sonnet"
+glossary = "sonnet"
 
 [budget]
 # The most model calls may cost over the store's lifetime, in US dollars. 0 allows none.
