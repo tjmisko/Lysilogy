@@ -109,6 +109,7 @@ fn store_status(error: &store::Error) -> (StatusCode, &'static str) {
         Error::Sql(_)
         | Error::UnknownField { .. }
         | Error::SchemaTooNew { .. }
+        | Error::MigrationForeignKey { .. }
         | Error::OverBudget { .. } => (StatusCode::INTERNAL_SERVER_ERROR, "storage"),
     }
 }

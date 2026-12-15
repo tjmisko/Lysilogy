@@ -63,12 +63,18 @@ macro_rules! vocabulary {
 }
 
 vocabulary! {
-    /// What kind of publication a work is. The terms are OpenAlex's work types, so ingest
-    /// stores OpenAlex's `type` as given.
+    /// What kind of publication a work is. The terms are OpenAlex's work types
+    /// (help.openalex.org/data/work-types, December 2026), so ingest stores OpenAlex's
+    /// `type` as given; a type added later reads as `Other`. `grant` and `libguides` are
+    /// no longer OpenAlex types but stay so older records keep their kind.
     WorkKind ("work kind") {
         Article = "article",
         Book = "book",
         BookChapter = "book-chapter",
+        BookReview = "book-review",
+        ConferenceAbstract = "conference-abstract",
+        ConferencePaper = "conference-paper",
+        DataPaper = "data-paper",
         Dataset = "dataset",
         Dissertation = "dissertation",
         Editorial = "editorial",
@@ -84,7 +90,10 @@ vocabulary! {
         Report = "report",
         Retraction = "retraction",
         Review = "review",
+        Software = "software",
+        SoftwarePaper = "software-paper",
         Standard = "standard",
+        StudyRegistration = "study-registration",
         SupplementaryMaterials = "supplementary-materials",
     }
 

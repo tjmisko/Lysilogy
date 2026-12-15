@@ -483,6 +483,10 @@ mod tests {
         );
         assert_eq!(
             kind(serde_json::json!({"id": "W2", "display_name": "B", "type": "conference-paper"})),
+            Some(WorkKind::ConferencePaper)
+        );
+        assert_eq!(
+            kind(serde_json::json!({"id": "W4", "display_name": "D", "type": "not-yet-a-type"})),
             Some(WorkKind::Other)
         );
         assert_eq!(kind(serde_json::json!({"id": "W3", "display_name": "C"})), None);

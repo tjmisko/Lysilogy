@@ -129,3 +129,78 @@ fn should_keep_highlights_and_events_when_migrating_a_version_2_store() {
         db.query_row("SELECT updated_at FROM list WHERE id = 1", [], |row| row.get(0)).unwrap();
     assert_eq!(updated, "t");
 }
+
+/// A store at schema version 6, before work kinds were widened, holding `rows`.
+fn version_6_store(rows: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("graph.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../migrations/0001_graph.sql"),
+        include_str!("../migrations/0002_ingest.sql"),
+        include_str!("../migrations/0003_reader.sql"),
+        include_str!("../migrations/0004_curation.sql"),
+        include_str!("../migrations/0005_model_fields.sql"),
+        include_str!("../migrations/0006_batches.sql"),
+    ] {
+        db.execute_batch(sql).unwrap();
+    }
+    // Off, so a test can store a row that points nowhere, as an old store might hold.
+    db.pragma_update(None, "foreign_keys", false).unwrap();
+    db.execute_batch(&format!("PRAGMA user_version = 6; {rows}")).unwrap();
+    drop(db);
+    (dir, path)
+}
+
+#[test]
+fn should_keep_every_row_pointing_at_works_when_the_work_table_is_rebuilt() {
+    let (_dir, path) = version_6_store(
+        "INSERT INTO venue (id, name) VALUES (1, 'Venue');
+         INSERT INTO person (id, name) VALUES (1, 'Ann');
+         INSERT INTO work (id, openalex_id, title, kind, venue_id, year) VALUES
+             (1, 'W1', 'A', 'article', 1, 2020), (2, 'W2', 'B', NULL, NULL, NULL);
+         INSERT INTO copy (id, work_id, sha256, path, format, added_at) VALUES (1, 1, 'h', 'a.pdf', 'pdf', 'now');
+         INSERT INTO authorship (work_id, position, person_id) VALUES (1, 0, 1);
+         INSERT INTO cites (id, citing_id, cited_id, source) VALUES (1, 2, 1, 'openalex');
+         INSERT INTO note (work_id, path) VALUES (1, 'a.md');
+         INSERT INTO work_mark (work_id, mark, updated_at) VALUES (1, 'pinned', 'now');",
+    );
+    drop(Store::open(&path).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    let count = |sql: &str| db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("PRAGMA user_version"), 7);
+    assert_eq!(count("SELECT count(*) FROM work WHERE kind = 'article' AND venue_id = 1 AND year = 2020"), 1);
+    assert_eq!(count("SELECT count(*) FROM copy WHERE work_id = 1"), 1);
+    assert_eq!(count("SELECT count(*) FROM authorship"), 1);
+    assert_eq!(count("SELECT count(*) FROM cites"), 1);
+    let index = "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'work_venue_year' \
+                 AND tbl_name = 'work'";
+    assert_eq!(count(index), 1, "the index is rebuilt on the new table");
+    db.execute("UPDATE work SET kind = 'conference-paper' WHERE id = 2", []).unwrap();
+    db.execute("DELETE FROM work WHERE id = 1", []).unwrap();
+    assert_eq!(count("SELECT count(*) FROM copy WHERE work_id IS NULL"), 1, "SET NULL still applies");
+    assert_eq!(count("SELECT count(*) FROM authorship") + count("SELECT count(*) FROM cites"), 0);
+    assert_eq!(count("SELECT count(*) FROM note") + count("SELECT count(*) FROM work_mark"), 0);
+    assert!(
+        db.execute("INSERT INTO cites (citing_id, cited_id, source) VALUES (2, 99, 'openalex')", []).is_err()
+    );
+}
+
+#[test]
+fn should_refuse_the_migration_and_keep_version_6_when_a_row_points_at_a_missing_work() {
+    let (_dir, path) = version_6_store(
+        "INSERT INTO work (id, title) VALUES (1, 'A');
+         INSERT INTO cites (id, citing_id, cited_id, source) VALUES (1, 1, 42, 'openalex');",
+    );
+    let error = Store::open(&path).err().unwrap();
+    assert!(
+        matches!(error, lysilogy::Error::MigrationForeignKey { version: 7, ref table } if table == "cites")
+    );
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+    assert_eq!(version, 6);
+    let kind_check: String =
+        db.query_row("SELECT sql FROM sqlite_master WHERE name = 'work'", [], |row| row.get(0)).unwrap();
+    assert!(!kind_check.contains("conference-paper"), "the old table is kept");
+}

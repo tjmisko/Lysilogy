@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::Path;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::model::{
     AssertionId, CopyId, ListEdgeKind, ListId, ListNodeId, PersonId, SubjectKind, VenueId, WordIndex, WorkId,
@@ -54,6 +54,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0004_curation.sql"),
     include_str!("../../migrations/0005_model_fields.sql"),
     include_str!("../../migrations/0006_batches.sql"),
+    include_str!("../../migrations/0007_work_kinds.sql"),
 ];
 
 /// A kind of row a lookup can fail to find.
@@ -128,6 +129,8 @@ pub enum Error {
         "model budget: {spent:.2} USD spent or reserved, this call may cost up to {estimate:.2}, the budget is {budget:.2} (budget.max_usd)"
     )]
     OverBudget { spent: f64, estimate: f64, budget: f64 },
+    #[error("migration {version} would leave a row of {table} pointing at a missing row")]
+    MigrationForeignKey { version: i64, table: String },
     #[error("store schema version {found} is newer than this build supports ({supported})")]
     SchemaTooNew { found: i64, supported: i64 },
 }
@@ -182,10 +185,29 @@ impl Store {
         if found > supported {
             return Err(Error::SchemaTooNew { found, supported });
         }
-        for (index, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+        if found == supported {
+            return Ok(());
+        }
+        // A migration that rebuilds a table drops the old one, which with foreign keys on
+        // would delete or null every row that points at it. Keys are off while migrations
+        // run (the pragma has no effect inside a transaction) and checked before each commit.
+        self.db.pragma_update(None, "foreign_keys", false)?;
+        let migrated = self.apply_migrations(found as usize);
+        self.db.pragma_update(None, "foreign_keys", true)?;
+        migrated
+    }
+
+    fn apply_migrations(&mut self, from: usize) -> Result<()> {
+        for (index, sql) in MIGRATIONS.iter().enumerate().skip(from) {
+            let version = index as i64 + 1;
             let tx = self.db.transaction()?;
             tx.execute_batch(sql)?;
-            tx.pragma_update(None, "user_version", index as i64 + 1)?;
+            let broken: Option<String> =
+                tx.query_row("PRAGMA foreign_key_check", [], |row| row.get(0)).optional()?;
+            if let Some(table) = broken {
+                return Err(Error::MigrationForeignKey { version, table });
+            }
+            tx.pragma_update(None, "user_version", version)?;
             tx.commit()?;
         }
         Ok(())

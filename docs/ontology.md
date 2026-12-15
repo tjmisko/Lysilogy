@@ -75,6 +75,12 @@ assertion status and subject, section kind, reading status, list node and edge k
 model run status, highlight origin, and how a copy was identified. `tests/schema.rs` checks each enum against its
 columns.
 
+Work kinds are OpenAlex's full work-type list as of December 2026, plus `grant` and
+`libguides`, which OpenAlex has since dropped; a type OpenAlex adds later reads as `other`.
+`migrations/0007_work_kinds.sql` rebuilds `work` to widen its CHECK, since SQLite cannot
+alter one. Migrations run with foreign keys off, so dropping the old table cascades nothing,
+and each is checked with `PRAGMA foreign_key_check` before it commits.
+
 ## Fields and provenance
 
 Descriptive values (a work's title, year, kind, abstract, venue and citation count; a
