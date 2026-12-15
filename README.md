@@ -103,7 +103,10 @@ HTTP API in [docs/api.md](docs/api.md) from `graph.db` in the data directory and
 built frontend from `web` (without a build it serves the API alone and says so). Notes are
 Markdown files in `notes`, named after each PDF, edited with the `vimrc` configuration.
 Press `?` in the app for the key map. With provider keys and a budget configured, `F` in
-Abstract, Overview or Glossary asks the server to run the model tasks a paper lacks.
+Abstract, Overview or Glossary asks the server to run the model tasks a paper lacks. In a
+paper, `L` opens the graph: its citations by year, and with `p` and `v` the author or venue
+of the selected work, where `m` marks and `t` tags it. `g l` opens the reading lists, and
+`Y` adds the open paper, or the graph's selected work, to one.
 
 ## Development
 

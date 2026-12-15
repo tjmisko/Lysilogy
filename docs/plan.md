@@ -105,9 +105,8 @@ P3 (results below). The API follows the ontology; `web/src/lib/api.ts` and
 Done when Abstract, Overview, Glossary and Text, highlights, notes and the graph overlay
 all run on real data.
 
-**P5: graph views and lists.** Not started; the API routes for people, venues and lists
-exist (see "What remains" below). Zoom levels for papers, people, and venues over time.
-Reading lists move onto the new store.
+**P5: graph views and lists.** Done 2026-12-15 (results below). Zoom levels for papers,
+people, and venues over time. Reading lists move onto the new store.
 Done when you can move between the three views from any node.
 
 Out of v1: claims, objects, institutions, open-access fetching, prominence scores, the
@@ -331,6 +330,40 @@ store; ledger rows 114 to 459.
   Glossary with first-use links. No console errors. Screenshots are in
   `~/.cache/lysilogy-rebuild/screens/p3/`.
 
+## P5 results (2026-12-15)
+
+Graph views over time, tags and marks in the overlay, and the reading lists, on the routes in
+`docs/api.md`. Checked with Playwright against `lysilogy serve` on 127.0.0.1:7320 with a copy of
+the store (`~/.cache/lysilogy-rebuild/p5-data`); screenshots are in
+`~/.cache/lysilogy-rebuild/screens/p5/`.
+
+- **Person and venue reads:** `/api/people/{id}` now gives works and library works per year,
+  the person's works (library works, then the most cited, at most 500), co-authors (at most
+  100, with the total and the `since` window) and venues with first and last years (at most
+  50). `/api/venues/{id}` adds library works (at most 200) and the 50 authors with the most
+  works there. On the real store the busiest person (Sergey Levine, 158 works) reads in 13 ms
+  (80 kB); arXiv (2,975 works) in 37 ms, 59 ms with 500 works in the window.
+- **Graph overlay:** from any work, `p`/`P` open its first or last listed author and `v` its
+  venue (names in the panel are links too). A person view draws works per year, the works on
+  the year axis, and lists of co-authors (`s` narrows them to the last ten, five or two years)
+  and venues; a venue view draws its newest 500 works, the library's works there and its
+  frequent authors. `[`/`]` switch lists, Enter opens a library work or moves to a person or
+  venue, `.` centres the citation graph on a work, and `u` walks the trail shown in the header.
+  Tab still cycles the reader views, so it was not taken for the lists.
+- **Tags and marks:** `m` cycles a work's mark and `t` opens a tag picker that ticks tags or
+  creates one with an unused colour; a tagged work carries a dot in its tag's colour and `H`
+  shows hidden works. Changes apply at once in every view of the overlay.
+- **Reading lists:** restored from commit e4e1499 onto the list routes: the index (`g l`,
+  `:lists`), five views (Sequence, Topics, Timeline, Graph, Next up), the old keyboard map,
+  add by name from graph search, add from references or citing works, `Y` and `M` from the
+  reader and the graph, and the `:list`, `:list-new`, `:delete-list` and `:order` commands.
+  Dropped with their features: generation, claim verification, review of proposed items,
+  acquisition, seeds and context links. Undo after `x` keeps the node and its edges in the
+  browser and puts them back. The Timeline shows one column per year with the gap noted.
+- **Tests:** 4 new store and API tests and 2 widened (caps, totals, ordering, bad queries); 15 for the
+  overlay's focus, marks, tags, panes and year bars; 132 restored list tests. `npm test` runs
+  359; the key-map audit now covers the person, venue and list pages.
+
 ## What remains
 
 **P3: model fields.** Parts 1 and 2 are done. To do:
@@ -346,13 +379,9 @@ store; ledger rows 114 to 459.
 - a request made from the app runs in the server process and is forgotten when the server
   stops (its runs stay in the ledger).
 
-**P5: graph views and lists.** The routes exist (`/api/people`, `/api/venues`,
-`/api/lists`); the frontend has none of it. To do:
-- person and venue views over time, and moving between work, person and venue from any
-  node;
-- the reading-list UI rebuilt on the list routes (the old one is in commit e4e1499,
-  `components/List*` and `lib/list*`);
-- setting tags and marks from the graph overlay (they are shown, not editable).
+**P5: graph views and lists.** Done. Left: a graph view that opens without a paper (from a
+list row or the home page); a person view for authors with no OpenAlex ID (ingest skips
+them); and list generation, which stays out of v1.
 
 **Carried over from the stage reviews:**
 - Ingest: copies whose files are gone are never pruned (needs a `missing` state); a
