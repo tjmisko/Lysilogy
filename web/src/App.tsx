@@ -26,7 +26,7 @@ import { api } from "./lib/api";
 import { loadCopyIndex, peekCopyIndex } from "./lib/copyIndex";
 import { copyFromHash, libraryPapers, paperOfCopy, type LibraryPaper } from "./lib/library";
 import { announceListsChanged, LIST_COMMAND_EVENT, OPEN_LIST_MEMBERSHIP_EVENT, OPEN_LIST_PICKER_EVENT, type PickerTarget } from "./lib/listEvents";
-import { listRouteHash, parseListCommand, parseListRoute, resolveListName } from "./lib/listRoute";
+import { exactListName, listRouteHash, parseListCommand, parseListRoute, resolveListName } from "./lib/listRoute";
 import type { ListViewId } from "./lib/listViews";
 import { handleNotesPaneKey } from "./lib/notesPaneKeys";
 import { fieldsPending, outlineOf, unitOfEntry, unitsOf, unitsOnPage } from "./lib/modelFields";
@@ -510,8 +510,11 @@ export function App() {
       case "list":
       case "delete-list":
         api.lists().then((lists) => {
-          const found = resolveListName(lists, command.name);
-          if (found.kind === "missing") { setError(`No list is named “${command.name}”.`); return; }
+          const found = command.kind === "list" ? resolveListName(lists, command.name) : exactListName(lists, command.name);
+          if (found.kind === "missing") {
+            setError(command.kind === "list" ? `No list is named “${command.name}”.` : `No list is named exactly “${command.name}”. Type its full name after :delete-list.`);
+            return;
+          }
           if (found.kind === "ambiguous") { setError(`Several lists match: ${found.matches.map((list) => list.name).join(", ")}.`); return; }
           if (command.kind === "list") { openList(found.list.id); return; }
           return api.deleteList(found.list.id).then(() => {

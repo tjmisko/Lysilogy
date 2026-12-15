@@ -25,7 +25,7 @@ const COMMANDS = [
   ["lists", "Open the reading lists"],
   ["list", "Open a list by name: list <name>"],
   ["list-new", "Create a list: list-new <name>"],
-  ["delete-list", "Delete a list: delete-list <name>"],
+  ["delete-list", "Delete a list: delete-list <its exact name>"],
   ["order", "Reorder the open list: order topological | year"],
   ["read", "Mark the current paper read"],
   ["reading", "Mark the current paper reading"],

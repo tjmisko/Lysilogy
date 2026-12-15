@@ -92,3 +92,14 @@ export function resolveListName<T extends { id: number; name: string }>(
   if (prefixed.length === 1 && prefixed[0] !== undefined) return { kind: "found", list: prefixed[0] };
   return prefixed.length === 0 ? { kind: "missing" } : { kind: "ambiguous", matches: prefixed };
 }
+
+/**
+ * The list `:delete-list` may delete: the one whose name is exactly `text`, with no id, prefix
+ * or case folding, so a typo cannot delete the wrong list.
+ */
+export function exactListName<T extends { name: string }>(lists: readonly T[], text: string): { kind: "found"; list: T } | { kind: "missing" } | { kind: "ambiguous"; matches: T[] } {
+  const matches = lists.filter((list) => list.name === text.trim());
+  if (matches.length === 0) return { kind: "missing" };
+  const [only] = matches;
+  return matches.length === 1 && only !== undefined ? { kind: "found", list: only } : { kind: "ambiguous", matches };
+}

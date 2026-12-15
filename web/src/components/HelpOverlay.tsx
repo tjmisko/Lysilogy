@@ -96,7 +96,7 @@ const GROUPS = [
       [":read · :reading · :unread", "Set the current work's reading status"],
       [":home · :history · :library · :spread · :ink · :help", "Go home or to the history, find a paper, toggle two pages or ink, show this list"],
       ["g l · :lists · :list <name>", "Reading lists; open one by name"],
-      [":list-new <name> · :delete-list <name> · :order topological | year", "Create or delete a list; reorder the open list"],
+      [":list-new <name> · :delete-list <exact name> · :order topological | year", "Create a list, delete one by its exact name, reorder the open list"],
       ["q / Esc", "Leave selection, close a panel, then go home"],
       ["T", "Show / pin reader controls (also reveal at the top edge)"],
       ["E", "Open / close Markdown notes"],

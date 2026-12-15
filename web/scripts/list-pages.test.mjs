@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  ARGUMENT_COMMANDS, listRouteHash, parseListCommand, parseListRoute, resolveListName,
+  ARGUMENT_COMMANDS, exactListName, listRouteHash, parseListCommand, parseListRoute, resolveListName,
 } from '../src/lib/listRoute.ts';
 import {
   describeEdge, manualOrder, moveRelative, moveSelection, nextReadingStatus, orderAfterRestore, sameOrder,
@@ -96,6 +96,16 @@ test('should resolve a name by id, exact name, or unique prefix when looking up 
   assert.equal(resolveListName(lists, 'quantum').kind, 'missing');
   assert.equal(resolveListName(lists, '   ').kind, 'missing');
   assert.equal(resolveListName([], 'a').kind, 'missing');
+});
+
+test('should delete only an exact name match when resolving :delete-list', () => {
+  const lists = [{ id: 1, name: 'RLHF basics' }, { id: 2, name: 'RLHF advanced' }, { id: 3, name: 'Optimal transport' }, { id: 4, name: 'Twin' }, { id: 5, name: 'Twin' }];
+  assert.equal(exactListName(lists, ' RLHF basics ').list.id, 1);
+  assert.equal(exactListName(lists, 'opt').kind, 'missing', 'no prefix match');
+  assert.equal(exactListName(lists, 'rlhf basics').kind, 'missing', 'no case folding');
+  assert.equal(exactListName(lists, '3').kind, 'missing', 'no id match');
+  assert.equal(exactListName(lists, '').kind, 'missing');
+  assert.deepEqual(exactListName(lists, 'Twin').matches.map((list) => list.id), [4, 5]);
 });
 
 // ---- key sequences ------------------------------------------------------------------------
