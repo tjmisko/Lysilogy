@@ -1,0 +1,63 @@
+# Ontology
+
+The graph stored in `.lysilogy/graph.db` (SQLite). The schema is in
+`migrations/0001_graph.sql`; writes are in `src/graph.rs`, reads in `src/query.rs`.
+
+## Nodes
+
+| Node | Table | Identified by |
+|---|---|---|
+| Work: a paper as an idea, across versions and files | `work` | OpenAlex ID, DOI or arXiv ID; any one match identifies it |
+| Copy: a file in the library | `copy` | SHA-256 of the file |
+| Person: an author | `person`, `person_alias` | OpenAlex ID or ORCID |
+| Venue: journal, conference or preprint server | `venue` | OpenAlex ID or ISSN-L |
+| Topic: an OpenAlex topic | `topic` | OpenAlex ID |
+| Section: printed outline entry or logical unit of a Copy | `section` | (copy, kind, ordinal) |
+| Passage: a located span of words in a Copy | `passage` | row ID |
+
+A work with no external identifier is always created fresh; matching by title belongs
+to ingest, not the store. Identifiers are normalized before matching: OpenAlex IDs lose
+their URL, DOIs are lowercased without `https://doi.org/`, arXiv IDs lose `arXiv:` and
+their version. Two identifiers that point at different works are refused
+(`Error::IdConflict`) instead of merged.
+
+## Edges
+
+| Edge | Table | Carries |
+|---|---|---|
+| Work authored_by Person | `authorship` | position (0-based; a person appears once) |
+| Work published_in Venue | `work.venue_id` | the work's year |
+| Work cites Work | `cites` | source, role label, engagement; mention passages in `citation_mention` |
+| Work about Topic | `work_topic` | score |
+| Copy version_of Work | `copy.work_id` | preprint, published or unknown |
+
+Edges are dated by the citing or published work's year, so time is a filter on queries
+rather than a separate structure. A work cannot cite itself.
+
+## Fields and provenance
+
+Descriptive values (a work's title, year, kind, abstract, venue and citation count; a
+citation's role and engagement) have one current value in a column and every candidate
+value in `assertion`. Each assertion records its source, the model run that produced it,
+the passage that supports it, and a status.
+
+The current value is the best assertion that is not rejected. Source precedence:
+user, publisher, OpenAlex, Semantic Scholar, paper, model. Within one source the newest
+wins. Rejecting an assertion recomputes the column; a title never becomes empty, while an
+optional field clears when no value remains.
+
+Model runs are recorded in `model_run` (provider, model, task, prompt version, tokens,
+cost, status); that table is also the spend ledger.
+
+## User layer
+
+`highlight` (on a passage), `note` (a work's Markdown file in `Notes/`), `reading_state`
+(unread, reading, read), `list` with `list_node` (a work, topic or claim) and `list_edge`
+(prerequisite, covers, subtopic), and `event` (reader history). A read, skim or glance
+judgment is an assertion on the work.
+
+## Not yet in the graph
+
+Claim, Object (figure, table, equation), Institution, model-extracted Concept, and
+derived lineages and debate clusters. Each arrives as a new migration when a phase
+needs it.
