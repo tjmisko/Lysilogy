@@ -332,29 +332,101 @@ async fn should_return_nearby_works_and_their_edges_when_reading_a_neighbourhood
 }
 
 #[tokio::test]
-async fn should_list_works_and_coauthors_when_reading_a_person() {
+async fn should_list_works_coauthors_and_venues_when_reading_a_person() {
     let f = fixture();
     let bob = get(&f.app, &format!("/api/people/{}", f.bob.0)).await.json();
     assert_eq!(bob["person"]["name"], "Bob Babbage");
     let works: Vec<i64> =
         bob["works"].as_array().unwrap().iter().map(|w| w["id"].as_i64().unwrap()).collect();
-    assert_eq!(works, [f.older.0, f.attention.0]);
+    assert_eq!(works, [f.older.0, f.attention.0], "oldest first");
+    assert_eq!(bob["work_total"], 2);
+    assert_eq!(
+        bob["timeline"],
+        json!([{"year": 2010, "work_count": 1, "library_count": 0}, {"year": 2017, "work_count": 1, "library_count": 1}])
+    );
     assert_eq!(bob["coauthors"].as_array().unwrap().len(), 2);
+    assert_eq!(bob["coauthor_total"], 2);
+    assert_eq!(
+        bob["venues"],
+        json!([{
+            "venue": {"id": f.journal.0, "name": "Journal of Tests", "kind": null},
+            "work_count": 2, "first_year": 2010, "last_year": 2017,
+        }])
+    );
     let recent = get(&f.app, &format!("/api/people/{}?since=2015", f.bob.0)).await.json();
-    assert_eq!(recent["coauthors"][0]["person"], f.ada.0);
-    assert_eq!(recent["coauthors"].as_array().unwrap().len(), 1);
+    assert_eq!(recent["coauthors"], json!([{"person": f.ada.0, "name": "Ada Lovelace", "work_count": 1}]));
+    assert_eq!(recent["works"].as_array().unwrap().len(), 2, "since filters only co-authors");
+    let future = get(&f.app, &format!("/api/people/{}?since=3000", f.bob.0)).await.json();
+    assert_eq!(future["coauthors"], json!([]));
+    assert_eq!(future["coauthor_total"], 0);
     assert_error(&get(&f.app, "/api/people/999").await, StatusCode::NOT_FOUND, "person_not_found");
+    for uri in
+        ["/api/people/1?since=soon", "/api/people/1?since=", "/api/people/1?year=2010", "/api/people/x"]
+    {
+        assert_error(
+            &get(&f.app, uri).await,
+            StatusCode::BAD_REQUEST,
+            if uri.ends_with('x') { "invalid_path" } else { "invalid_query" },
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_cap_coauthors_and_report_the_total_when_a_person_has_too_many() {
+    let mut store = Store::open_in_memory().unwrap();
+    let ada = person(&mut store, "A1", "Ada");
+    let mut authors = vec![ada];
+    for at in 0..120 {
+        authors.push(person(&mut store, &format!("A{}", at + 10), &format!("Author {at:03}")));
+    }
+    let paper = work(&mut store, "W1", "Big collaboration", 2020, None);
+    store.set_authors(paper, &authors).unwrap();
+    let app = api::router(
+        Db::single(store),
+        Config {
+            library: std::env::temp_dir(),
+            notes: std::env::temp_dir(),
+            vimrc: std::env::temp_dir().join(".vimrc"),
+            web: None,
+            models: Models::default(),
+            field_runs: None,
+        },
+    );
+    let detail = get(&app, &format!("/api/people/{}", ada.0)).await.json();
+    assert_eq!(detail["coauthor_total"], 120);
+    assert_eq!(detail["coauthors"].as_array().unwrap().len(), 100);
+    assert_eq!(detail["coauthors"][0]["name"], "Author 000", "ties go by name");
 }
 
 #[tokio::test]
 async fn should_count_works_per_year_when_reading_a_venue_over_time() {
     let f = fixture();
     let venue = get(&f.app, &format!("/api/venues/{}", f.journal.0)).await.json();
-    assert_eq!(venue["timeline"], json!([{"year": 2010, "work_count": 1}, {"year": 2017, "work_count": 1}]));
+    assert_eq!(
+        venue["timeline"],
+        json!([{"year": 2010, "work_count": 1, "library_count": 0}, {"year": 2017, "work_count": 1, "library_count": 1}])
+    );
     assert_eq!(venue["works"]["items"][0]["id"], f.attention.0, "newest first");
+    let library: Vec<i64> =
+        venue["library_works"].as_array().unwrap().iter().map(|w| w["id"].as_i64().unwrap()).collect();
+    assert_eq!(library, [f.attention.0]);
+    let authors: Vec<(i64, i64)> = venue["authors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["person"].as_i64().unwrap(), a["work_count"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(authors[0], (f.bob.0, 2), "the most works first");
+    assert_eq!(authors.len(), 3);
     let year = get(&f.app, &format!("/api/venues/{}?year=2010", f.journal.0)).await.json();
     assert_eq!(year["works"]["total"], 1);
     assert_eq!(year["works"]["items"][0]["id"], f.older.0);
+    assert_eq!(year["library_works"].as_array().unwrap().len(), 1, "the year filters only the window");
+    let empty = get(&f.app, &format!("/api/venues/{}?year=1900", f.journal.0)).await.json();
+    assert_eq!(empty["works"], json!({"total": 0, "offset": 0, "items": []}));
+    assert_error(&get(&f.app, "/api/venues/999").await, StatusCode::NOT_FOUND, "venue_not_found");
+    assert_error(&get(&f.app, "/api/venues/1?year=recent").await, StatusCode::BAD_REQUEST, "invalid_query");
+    assert_error(&get(&f.app, "/api/venues/1?limit=-1").await, StatusCode::BAD_REQUEST, "invalid_query");
 }
 
 // Files

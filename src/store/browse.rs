@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::Serialize;
 
 use super::curation::{work_mark, work_tag_ids};
-use super::query::{Coauthor, Neighbours, VenueYear, WorkTopic};
+use super::query::{Neighbours, PersonCount, PersonVenue, WorkTopic, YearCount};
 use super::write::WorkIds;
 use super::{Error, Record, Result, Store};
 use crate::model::{
@@ -18,6 +18,15 @@ use crate::model::{
 const CARD_AUTHORS: u32 = 5;
 /// Search terms beyond this many are ignored.
 const MAX_TERMS: usize = 8;
+/// The most works a person read returns: library works first, then the most cited.
+pub const MAX_PERSON_WORKS: u32 = 500;
+/// The most co-authors a person read returns.
+pub const MAX_COAUTHORS: usize = 100;
+/// The most venues a person read returns.
+pub const MAX_PERSON_VENUES: u32 = 50;
+/// The most library works and frequent authors a venue read returns.
+pub const MAX_VENUE_LIBRARY_WORKS: u32 = 200;
+pub const MAX_VENUE_AUTHORS: u32 = 50;
 
 /// A window into a long result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,20 +171,29 @@ pub struct Person {
     pub aliases: Vec<String>,
 }
 
-/// A person's page: their works, oldest first, and who they wrote with.
+/// A person over time: works per year, their works oldest first (library works and the
+/// most cited when there are too many), who they wrote with and where they published.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PersonDetail {
     pub person: Person,
+    pub timeline: Vec<YearCount>,
     pub works: Vec<WorkCard>,
-    pub coauthors: Vec<Coauthor>,
+    pub work_total: u32,
+    /// Most shared works first.
+    pub coauthors: Vec<PersonCount>,
+    pub coauthor_total: u32,
+    pub venues: Vec<PersonVenue>,
 }
 
-/// A venue over time: works per year, and one window of its works, newest first.
+/// A venue over time: works per year, one window of its works newest first, its library
+/// works newest first, and the people with the most works there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VenueDetail {
     pub venue: Venue,
-    pub timeline: Vec<VenueYear>,
+    pub timeline: Vec<YearCount>,
     pub works: Paged<WorkCard>,
+    pub library_works: Vec<WorkCard>,
+    pub authors: Vec<PersonCount>,
 }
 
 /// A work in a citation neighbourhood.
@@ -586,8 +604,8 @@ impl Store {
         Ok(Neighbourhood { start, works, edges, truncated })
     }
 
-    /// A person with their works and co-authors; with `since`, co-authorship counts only
-    /// works from that year on.
+    /// A person with their works, co-authors and venues; with `since`, co-authorship
+    /// counts only works from that year on. Each part is capped (`MAX_PERSON_WORKS`, ...).
     pub fn person_detail(&self, person: PersonId, since: Option<Year>) -> Result<PersonDetail> {
         let found = self
             .db
@@ -608,11 +626,28 @@ impl Store {
             params![person, found.name],
             |row| row.get(0),
         )?;
-        let works: Vec<WorkId> = self.author_works(person)?.into_iter().map(|work| work.id).collect();
+        let work_total = count(&self.db, "SELECT COUNT(*) FROM authorship WHERE person_id = ?1", [person])?;
+        let chosen: Vec<WorkId> = collect(
+            &self.db,
+            "SELECT w.id FROM authorship a JOIN work w ON w.id = a.work_id WHERE a.person_id = ?1 \
+             ORDER BY EXISTS (SELECT 1 FROM copy c WHERE c.work_id = w.id) DESC, \
+             w.cited_by_count IS NULL, w.cited_by_count DESC, w.id LIMIT ?2",
+            params![person, MAX_PERSON_WORKS],
+            |row| row.get(0),
+        )?;
+        let mut works = work_cards(&self.db, &chosen)?;
+        works.sort_by_key(|card| (card.year.is_none(), card.year, card.id));
+        let mut coauthors = self.coauthors(person, since)?;
+        let coauthor_total = coauthors.len() as u32;
+        coauthors.truncate(MAX_COAUTHORS);
         Ok(PersonDetail {
             person: found,
-            works: work_cards(&self.db, &works)?,
-            coauthors: self.coauthors(person, since)?,
+            timeline: self.author_timeline(person)?,
+            works,
+            work_total,
+            coauthors,
+            coauthor_total,
+            venues: self.author_venues(person, MAX_PERSON_VENUES)?,
         })
     }
 
@@ -638,10 +673,19 @@ impl Store {
             params![venue_id, year, paging.limit, paging.offset],
             |row| row.get(0),
         )?;
+        let library: Vec<WorkId> = collect(
+            &self.db,
+            "SELECT id FROM work w WHERE venue_id = ?1 AND EXISTS (SELECT 1 FROM copy c WHERE c.work_id = w.id) \
+             ORDER BY year IS NULL, year DESC, id LIMIT ?2",
+            params![venue_id, MAX_VENUE_LIBRARY_WORKS],
+            |row| row.get(0),
+        )?;
         Ok(VenueDetail {
             venue: found,
             timeline: self.venue_timeline(venue_id)?,
             works: Paged { total, offset: paging.offset, items: work_cards(&self.db, &works)? },
+            library_works: work_cards(&self.db, &library)?,
+            authors: self.venue_authors(venue_id, MAX_VENUE_AUTHORS)?,
         })
     }
 }

@@ -29,8 +29,8 @@ yet.
 | `GET /api/works/{work}/references` | Works it cites, oldest first, paged |
 | `GET /api/works/{work}/cited-by` | Works citing it, oldest first, paged |
 | `GET /api/works/{work}/neighbourhood?hops=1..3&limit=` | Works within `hops` citations, nearest first, with `[citing, cited]` edges among them; `truncated` when the limit cut it. `limit` defaults to 200 and is capped at 2,000; the store holds both caps |
-| `GET /api/people/{person}?since=YEAR` | The person, their works, and co-authors by shared works |
-| `GET /api/venues/{venue}?year=&offset=&limit=` | The venue, works per year, and its works newest first |
+| `GET /api/people/{person}?since=YEAR` | The person; `timeline` (works and library works per year); `works` oldest first, at most 500 (library works, then the most cited) of `work_total`; `coauthors` by shared works, at most 100 of `coauthor_total`, counting only works from `since` on; `venues` by the person's works there, at most 50, with first and last year |
+| `GET /api/venues/{venue}?year=&offset=&limit=` | The venue; `timeline` as for a person; one window of `works` newest first (only `year`'s with `year`); `library_works` newest first, at most 200; `authors` with the most works there, at most 50 |
 
 `limit` defaults to 50 and is capped at 500.
 

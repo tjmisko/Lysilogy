@@ -37,7 +37,8 @@ pub use reader::{
 pub use copy::{CopyChange, CopyFile, FileStamp, NewCopy, PageText, PdfInfo, Stats};
 pub use field::{CitesField, ModelField, Provenance, WorkField};
 pub use query::{
-    Citation, Coauthor, MAX_HOPS, MAX_NEIGHBOURS, Neighbour, Neighbours, VenueYear, WorkSummary, WorkTopic,
+    Citation, MAX_HOPS, MAX_NEIGHBOURS, Neighbour, Neighbours, PersonCount, PersonVenue, WorkSummary,
+    WorkTopic, YearCount,
 };
 pub use run::{
     Anchor, BatchId, CopyFields, NewOutline, NewRun, NewUnit, PromptVersion, RunEnd, RunField, RunRecord,

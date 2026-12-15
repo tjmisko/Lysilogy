@@ -8,7 +8,7 @@ use lysilogy::model::{
 };
 use lysilogy::store::{
     CitesField, MAX_HOPS, MAX_NEIGHBOURS, NewPerson, NewTopic, NewVenue, NewWork, Provenance, Record,
-    VenueYear, WorkField, WorkIds, WorkTopic,
+    WorkField, WorkIds, WorkTopic, YearCount,
 };
 use lysilogy::{Error, Store};
 
@@ -379,15 +379,11 @@ fn should_list_coauthors_by_shared_works_when_filtered_by_year() {
     assert_eq!(titles, ["Old", "New", "Undated"]);
 
     let all: Vec<_> =
-        store.coauthors(ada, None).unwrap().into_iter().map(|c| (c.name, c.shared_works)).collect();
+        store.coauthors(ada, None).unwrap().into_iter().map(|c| (c.name, c.work_count)).collect();
     assert_eq!(all, [("Bo".to_owned(), 2), ("Cy".to_owned(), 2)]);
 
-    let recent: Vec<_> = store
-        .coauthors(ada, Some(Year(2015)))
-        .unwrap()
-        .into_iter()
-        .map(|c| (c.name, c.shared_works))
-        .collect();
+    let recent: Vec<_> =
+        store.coauthors(ada, Some(Year(2015))).unwrap().into_iter().map(|c| (c.name, c.work_count)).collect();
     assert_eq!(recent, [("Bo".to_owned(), 1), ("Cy".to_owned(), 1)]);
 }
 
@@ -400,9 +396,80 @@ fn should_keep_the_first_position_when_an_author_is_listed_twice() {
     store.set_authors(paper, &[ada, bo, ada]).unwrap();
     let coauthors = store.coauthors(ada, None).unwrap();
     assert_eq!(coauthors.len(), 1);
-    assert_eq!(coauthors[0].shared_works, 1);
+    assert_eq!(coauthors[0].work_count, 1);
     store.set_authors(paper, &[]).unwrap();
     assert!(store.author_works(ada).unwrap().is_empty());
+}
+
+/// Ada wrote W1 (2010, journal), W2 and W3 (2020, journal and other) and W4 (undated, no
+/// venue); Bo co-wrote W2 and W3; Cy wrote only W2.
+fn people_and_venues(store: &mut Store) -> (PersonId, PersonId, PersonId, VenueId, VenueId) {
+    let ada = person(store, "A1", "Ada");
+    let bo = person(store, "A2", "Bo");
+    let cy = person(store, "A3", "Cy");
+    let journal = venue(store, "S1", "Journal");
+    let other = venue(store, "S2", "Other");
+    for (openalex, year, place, authors) in [
+        ("W1", Some(2010), Some(journal), vec![ada]),
+        ("W2", Some(2020), Some(journal), vec![ada, bo, cy]),
+        ("W3", Some(2020), Some(other), vec![bo, ada]),
+        ("W4", None, None, vec![ada]),
+    ] {
+        let new = NewWork {
+            ids: WorkIds { openalex: Some(id(openalex)), ..WorkIds::default() },
+            title: openalex.into(),
+            year: year.map(Year),
+            venue: place,
+            ..NewWork::default()
+        };
+        let work = store.upsert_work(&new, Source::OpenAlex).unwrap();
+        store.set_authors(work, &authors).unwrap();
+    }
+    (ada, bo, cy, journal, other)
+}
+
+#[test]
+fn should_count_a_persons_works_per_year_when_some_lack_a_year() {
+    let mut store = store();
+    let (ada, bo, ..) = people_and_venues(&mut store);
+    let years = |person| -> Vec<_> {
+        store
+            .author_timeline(person)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.year.0, c.work_count, c.library_count))
+            .collect()
+    };
+    assert_eq!(years(ada), [(2010, 1, 0), (2020, 2, 0)]);
+    assert_eq!(years(bo), [(2020, 2, 0)]);
+    assert!(store.author_timeline(PersonId(999)).unwrap().is_empty());
+}
+
+#[test]
+fn should_rank_a_persons_venues_by_works_when_listing_where_they_publish() {
+    let mut store = store();
+    let (ada, bo, cy, journal, other) = people_and_venues(&mut store);
+    let venues = store.author_venues(ada, 10).unwrap();
+    let summary: Vec<_> = venues
+        .iter()
+        .map(|v| (v.venue.id, v.work_count, v.first_year.map(|y| y.0), v.last_year.map(|y| y.0)))
+        .collect();
+    assert_eq!(summary, [(journal, 2, Some(2010), Some(2020)), (other, 1, Some(2020), Some(2020))]);
+    assert_eq!(store.author_venues(ada, 1).unwrap().len(), 1, "the limit holds");
+    assert_eq!(store.author_venues(bo, 10).unwrap().len(), 2);
+    assert_eq!(store.author_venues(cy, 0).unwrap().len(), 0);
+}
+
+#[test]
+fn should_rank_a_venues_authors_by_works_and_name_when_listing_frequent_authors() {
+    let mut store = store();
+    let (ada, bo, cy, journal, other) = people_and_venues(&mut store);
+    let authors: Vec<_> =
+        store.venue_authors(journal, 10).unwrap().into_iter().map(|a| (a.person, a.work_count)).collect();
+    assert_eq!(authors, [(ada, 2), (bo, 1), (cy, 1)], "ties go by name");
+    let top: Vec<_> = store.venue_authors(other, 1).unwrap().into_iter().map(|a| a.name).collect();
+    assert_eq!(top, ["Ada"], "the limit holds after ordering");
+    assert!(store.venue_authors(VenueId(999), 10).unwrap().is_empty());
 }
 
 #[test]
@@ -504,7 +571,7 @@ fn should_count_works_per_year_when_some_works_lack_a_year() {
             .venue_timeline(venue)
             .unwrap()
             .into_iter()
-            .map(|VenueYear { year, work_count }| (year.0, work_count))
+            .map(|YearCount { year, work_count, .. }| (year.0, work_count))
             .collect()
     };
     assert_eq!(timeline(journal), [(2019, 2), (2021, 1)]);

@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use rusqlite::{OptionalExtension, ToSql, params};
 use serde::Serialize;
 
+use super::browse::VenueRef;
 use super::{Error, Record, Result, Store};
 use crate::model::{CitationRole, CitesId, Engagement, PersonId, TopicId, VenueId, WorkId, Year};
 
@@ -45,18 +46,29 @@ pub struct Neighbour {
     pub hops: u32,
 }
 
+/// A person with how many works they share with someone: a co-author, or an author at a venue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Coauthor {
+pub struct PersonCount {
     pub person: PersonId,
     pub name: String,
-    pub shared_works: u32,
+    pub work_count: u32,
 }
 
-/// How many works a venue published in one year.
+/// How many works a person or venue has in one year, and how many of them are in the library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct VenueYear {
+pub struct YearCount {
     pub year: Year,
     pub work_count: u32,
+    pub library_count: u32,
+}
+
+/// A venue a person published in, with how many of their works and over which years.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PersonVenue {
+    pub venue: VenueRef,
+    pub work_count: u32,
+    pub first_year: Option<Year>,
+    pub last_year: Option<Year>,
 }
 
 /// A topic a work is about, with OpenAlex's score.
@@ -148,7 +160,7 @@ impl Store {
 
     /// People who share a work with `person`, most shared works first. With `since`, only
     /// works from that year on count, and works without a year are left out.
-    pub fn coauthors(&self, person: PersonId, since: Option<Year>) -> Result<Vec<Coauthor>> {
+    pub fn coauthors(&self, person: PersonId, since: Option<Year>) -> Result<Vec<PersonCount>> {
         let mut statement = self.db.prepare(
             "SELECT p.id, p.name, COUNT(DISTINCT w.id) AS shared \
              FROM authorship mine \
@@ -159,20 +171,62 @@ impl Store {
              GROUP BY p.id ORDER BY shared DESC, p.name, p.id",
         )?;
         let rows = statement.query_map(params![person, since], |row| {
-            Ok(Coauthor { person: row.get(0)?, name: row.get(1)?, shared_works: row.get(2)? })
+            Ok(PersonCount { person: row.get(0)?, name: row.get(1)?, work_count: row.get(2)? })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// How many works a person wrote each year, in year order. Works without a year are
+    /// left out.
+    pub fn author_timeline(&self, person: PersonId) -> Result<Vec<YearCount>> {
+        self.year_counts("authorship a JOIN work w ON w.id = a.work_id WHERE a.person_id = ?1", &person)
+    }
+
     /// How many works a venue published each year, in year order. Works without a year
     /// are left out.
-    pub fn venue_timeline(&self, venue: VenueId) -> Result<Vec<VenueYear>> {
+    pub fn venue_timeline(&self, venue: VenueId) -> Result<Vec<YearCount>> {
+        self.year_counts("work w WHERE w.venue_id = ?1", &venue)
+    }
+
+    fn year_counts(&self, source: &str, id: &dyn ToSql) -> Result<Vec<YearCount>> {
+        let mut statement = self.db.prepare(&format!(
+            "SELECT w.year, COUNT(*), SUM(EXISTS (SELECT 1 FROM copy c WHERE c.work_id = w.id)) \
+             FROM {source} AND w.year IS NOT NULL GROUP BY w.year ORDER BY w.year"
+        ))?;
+        let rows = statement.query_map([id], |row| {
+            Ok(YearCount { year: row.get(0)?, work_count: row.get(1)?, library_count: row.get(2)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The venues a person published in, most of their works first; at most `limit`.
+    pub fn author_venues(&self, person: PersonId, limit: u32) -> Result<Vec<PersonVenue>> {
         let mut statement = self.db.prepare(
-            "SELECT year, COUNT(*) FROM work WHERE venue_id = ?1 AND year IS NOT NULL \
-             GROUP BY year ORDER BY year",
+            "SELECT v.id, v.name, v.kind, COUNT(*) AS works, MIN(w.year), MAX(w.year) \
+             FROM authorship a JOIN work w ON w.id = a.work_id JOIN venue v ON v.id = w.venue_id \
+             WHERE a.person_id = ?1 GROUP BY v.id ORDER BY works DESC, v.name, v.id LIMIT ?2",
         )?;
-        let rows = statement
-            .query_map([venue], |row| Ok(VenueYear { year: row.get(0)?, work_count: row.get(1)? }))?;
+        let rows = statement.query_map(params![person, limit], |row| {
+            Ok(PersonVenue {
+                venue: VenueRef { id: row.get(0)?, name: row.get(1)?, kind: row.get(2)? },
+                work_count: row.get(3)?,
+                first_year: row.get(4)?,
+                last_year: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The people with the most works at a venue, most first; at most `limit`.
+    pub fn venue_authors(&self, venue: VenueId, limit: u32) -> Result<Vec<PersonCount>> {
+        let mut statement = self.db.prepare(
+            "SELECT p.id, p.name, COUNT(*) AS works FROM work w \
+             JOIN authorship a ON a.work_id = w.id JOIN person p ON p.id = a.person_id \
+             WHERE w.venue_id = ?1 GROUP BY p.id ORDER BY works DESC, p.name, p.id LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![venue, limit], |row| {
+            Ok(PersonCount { person: row.get(0)?, name: row.get(1)?, work_count: row.get(2)? })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
