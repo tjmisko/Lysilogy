@@ -53,4 +53,14 @@ row_id!(
     ModelRunId,
     /// A row of `assertion`: one candidate value for a field.
     AssertionId,
+    /// A row of `highlight`.
+    HighlightId,
+    /// A row of `list`: one reading list.
+    ListId,
+    /// A row of `list_node`.
+    ListNodeId,
+    /// A row of `event`: one reader action.
+    EventId,
+    /// A row of `tag`.
+    TagId,
 );

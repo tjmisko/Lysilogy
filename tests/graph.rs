@@ -50,10 +50,10 @@ fn should_apply_migrations_once_when_a_store_is_reopened() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("graph.db");
     let first = Store::open(&path).unwrap();
-    assert_eq!(first.schema_version().unwrap(), 2);
+    assert_eq!(first.schema_version().unwrap(), 4);
     drop(first);
     let mut second = Store::open(&path).unwrap();
-    assert_eq!(second.schema_version().unwrap(), 2);
+    assert_eq!(second.schema_version().unwrap(), 4);
     work(&mut second, "W1", "Still writable", None);
 }
 
@@ -65,7 +65,7 @@ fn should_refuse_to_open_when_the_store_comes_from_a_newer_build() {
     let raw = rusqlite::Connection::open(&path).unwrap();
     raw.pragma_update(None, "user_version", 99).unwrap();
     drop(raw);
-    assert!(matches!(Store::open(&path), Err(Error::SchemaTooNew { found: 99, supported: 2 })));
+    assert!(matches!(Store::open(&path), Err(Error::SchemaTooNew { found: 99, supported: 4 })));
 }
 
 // Identifiers

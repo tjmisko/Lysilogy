@@ -1,6 +1,7 @@
 //! Read-only graph queries.
 
 use rusqlite::{OptionalExtension, ToSql, params};
+use serde::Serialize;
 
 use super::{Error, Record, Result, Store};
 use crate::model::{CitationRole, CitesId, Engagement, PersonId, TopicId, VenueId, WorkId, Year};
@@ -14,7 +15,7 @@ pub struct Citation {
     pub engagement: Option<Engagement>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WorkSummary {
     pub id: WorkId,
     pub title: String,
@@ -22,14 +23,14 @@ pub struct WorkSummary {
 }
 
 /// A work reached from a starting work by following citations in either direction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Neighbour {
     pub work: WorkId,
     /// Fewest citation edges between the start and this work.
     pub hops: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Coauthor {
     pub person: PersonId,
     pub name: String,
@@ -37,14 +38,14 @@ pub struct Coauthor {
 }
 
 /// How many works a venue published in one year.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct VenueYear {
     pub year: Year,
     pub work_count: u32,
 }
 
 /// A topic a work is about, with OpenAlex's score.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WorkTopic {
     pub topic: TopicId,
     pub name: String,

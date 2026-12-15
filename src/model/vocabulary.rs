@@ -203,6 +203,41 @@ vocabulary! {
         Model = "model",
     }
 
+    /// What a highlighted passage does in its paper.
+    HighlightKind ("highlight kind") {
+        Thesis = "thesis",
+        Definition = "definition",
+        Evidence = "evidence",
+        Qualification = "qualification",
+        Note = "note",
+    }
+
+    /// A reader action recorded in history.
+    EventKind ("event kind") {
+        PaperOpened = "paper_opened",
+        PaperLeft = "paper_left",
+        ViewChanged = "view_changed",
+        SectionFocused = "section_focused",
+        FigureViewed = "figure_viewed",
+        /// The reader reached a page; the newest is the reading position.
+        PageReached = "page_reached",
+        SearchRun = "search_run",
+        QuestionAsked = "question_asked",
+        LinkFollowed = "link_followed",
+        DigestOpened = "digest_opened",
+        GraphOpened = "graph_opened",
+        WorkInspected = "work_inspected",
+        ListOpened = "list_opened",
+        ListChanged = "list_changed",
+    }
+
+    /// How the reader wants a work shown in graph views.
+    WorkMark ("work mark") {
+        Pinned = "pinned",
+        Downplayed = "downplayed",
+        Hidden = "hidden",
+    }
+
     /// How ingest found the work a copy belongs to.
     Identification ("identification") {
         /// A DOI in the PDF's metadata or first pages.
@@ -245,6 +280,9 @@ mod tests {
         round_trips::<ModelRunStatus>();
         round_trips::<HighlightOrigin>();
         round_trips::<Identification>();
+        round_trips::<HighlightKind>();
+        round_trips::<EventKind>();
+        round_trips::<WorkMark>();
     }
 
     #[test]

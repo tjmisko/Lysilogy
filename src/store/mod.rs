@@ -5,12 +5,33 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-use crate::model::{AssertionId, PersonId, SubjectKind, VenueId, WorkId};
+use crate::model::{
+    AssertionId, CopyId, ListId, ListNodeId, PersonId, SubjectKind, VenueId, WordIndex, WorkId,
+};
 
+mod browse;
 mod copy;
+mod curation;
 mod field;
+mod list;
 mod query;
+mod reader;
 mod write;
+
+pub use browse::{
+    AuthorRef, Authorship, CopyCard, CopyDetail, CopySource, LibraryEntry, NeighbourCard, Neighbourhood,
+    Paged, Paging, Person, PersonDetail, ReadingState, Search, Venue, VenueDetail, VenueRef, WorkCard,
+    WorkDetail,
+};
+pub use curation::{MarkState, Tag};
+pub use list::{
+    ListDetail, ListEdge, ListNode, ListNodePatch, ListOrder, ListPatch, ListSummary, NewListNode,
+    OrderStrategy, StatusCounts,
+};
+pub use reader::{
+    Event, EventsRecorded, Highlight, HistoryQuery, InspectedWork, NewEvent, NewHighlight, PageWords,
+    Passage, Position, Session, Timeline, WorkHistory,
+};
 
 pub use copy::{CopyChange, CopyFile, FileStamp, NewCopy, PageText, PdfInfo, Stats};
 pub use field::{CitesField, Provenance, WorkField};
@@ -18,8 +39,12 @@ pub use query::{Citation, Coauthor, Neighbour, VenueYear, WorkSummary, WorkTopic
 pub use write::{NewPerson, NewTopic, NewVenue, NewWork, WorkIds};
 
 /// Migrations in order. The store's `user_version` is the number applied.
-const MIGRATIONS: &[&str] =
-    &[include_str!("../../migrations/0001_graph.sql"), include_str!("../../migrations/0002_ingest.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../../migrations/0001_graph.sql"),
+    include_str!("../../migrations/0002_ingest.sql"),
+    include_str!("../../migrations/0003_reader.sql"),
+    include_str!("../../migrations/0004_curation.sql"),
+];
 
 /// A kind of row a lookup can fail to find.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +52,13 @@ pub enum Record {
     Work,
     Citation,
     Assertion,
+    Copy,
+    Person,
+    Venue,
+    Highlight,
+    List,
+    ListNode,
+    Tag,
 }
 
 impl fmt::Display for Record {
@@ -35,6 +67,13 @@ impl fmt::Display for Record {
             Self::Work => "work",
             Self::Citation => "citation",
             Self::Assertion => "assertion",
+            Self::Copy => "copy",
+            Self::Person => "person",
+            Self::Venue => "venue",
+            Self::Highlight => "highlight",
+            Self::List => "list",
+            Self::ListNode => "list node",
+            Self::Tag => "tag",
         })
     }
 }
@@ -55,6 +94,22 @@ pub enum Error {
     SelfCitation(WorkId),
     #[error("assertion {assertion} names field {field:?}, which a {subject} does not have")]
     UnknownField { assertion: AssertionId, subject: SubjectKind, field: String },
+    #[error("words {start} to {end} of copy {copy} are not on one extracted page")]
+    PassageOutsidePage { copy: CopyId, start: WordIndex, end: WordIndex },
+    #[error("a name or label must not be empty")]
+    EmptyName,
+    #[error("a list named {0:?} already exists")]
+    ListNameTaken(String),
+    #[error("a tag named {0:?} already exists")]
+    TagNameTaken(String),
+    #[error("work {work} is already in list {list}")]
+    WorkAlreadyInList { list: ListId, work: WorkId },
+    #[error("list node {0} stands for a work, whose title is its label")]
+    WorkNodeLabel(ListNodeId),
+    #[error("the edge would close a cycle through nodes {0:?}")]
+    EdgeCycle(Vec<ListNodeId>),
+    #[error("the order must name each node of list {0} exactly once")]
+    OrderMismatch(ListId),
     #[error("store schema version {found} is newer than this build supports ({supported})")]
     SchemaTooNew { found: i64, supported: i64 },
 }
@@ -70,6 +125,13 @@ impl Store {
         Self::init(Connection::open(path)?)
     }
 
+    /// Opens a connection that refuses writes, for serving reads beside one writer.
+    pub fn open_reader(path: &Path) -> Result<Self> {
+        let store = Self::open(path)?;
+        store.db.pragma_update(None, "query_only", true)?;
+        Ok(store)
+    }
+
     pub fn open_in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -80,6 +142,8 @@ impl Store {
         // In WAL mode a commit then waits for no fsync; a crash loses at most the last
         // commits, never the database. Ingest commits many small writes.
         db.pragma_update(None, "synchronous", "NORMAL")?;
+        // The server reads while ingest may write; wait for a lock instead of failing.
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         let mut store = Self { db };
         store.migrate()?;
         Ok(store)

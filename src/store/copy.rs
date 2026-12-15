@@ -108,7 +108,7 @@ fn encode_boxes(boxes: &[Rect]) -> Vec<u8> {
     boxes.iter().flat_map(|rect| [rect.x_min, rect.y_min, rect.x_max, rect.y_max]).flat_map(point).collect()
 }
 
-fn decode_boxes(bytes: &[u8]) -> Vec<Rect> {
+pub(super) fn decode_boxes(bytes: &[u8]) -> Vec<Rect> {
     bytes
         .as_chunks::<BOX_BYTES>()
         .0
@@ -120,7 +120,7 @@ fn decode_boxes(bytes: &[u8]) -> Vec<Rect> {
         .collect()
 }
 
-fn page_text(row: &rusqlite::Row) -> rusqlite::Result<PageText> {
+pub(super) fn page_text(row: &rusqlite::Row) -> rusqlite::Result<PageText> {
     let boxes: Vec<u8> = row.get(4)?;
     Ok(PageText {
         number: row.get(0)?,

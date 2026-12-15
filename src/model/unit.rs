@@ -3,8 +3,13 @@
 use std::fmt;
 use std::num::NonZeroU32;
 
+use std::str::FromStr;
+
+use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use serde::{Deserialize, Serialize};
+
+use super::identifier::{IdProblem, InvalidId};
 
 /// A calendar year, as OpenAlex and publishers give it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -142,6 +147,49 @@ impl Rect {
     }
 }
 
+/// An instant in UTC, stored and served as RFC 3339 with milliseconds and a `Z`, the
+/// form SQLite's `strftime('%Y-%m-%dT%H:%M:%fZ')` writes, so stored text sorts in time
+/// order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Timestamp(DateTime<Utc>);
+
+impl Timestamp {
+    #[must_use]
+    pub fn now() -> Self {
+        Self(Utc::now())
+    }
+
+    #[must_use]
+    pub const fn get(self) -> DateTime<Utc> {
+        self.0
+    }
+}
+
+impl From<DateTime<Utc>> for Timestamp {
+    fn from(instant: DateTime<Utc>) -> Self {
+        Self(instant)
+    }
+}
+
+impl fmt::Display for Timestamp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0.to_rfc3339_opts(SecondsFormat::Millis, true))
+    }
+}
+
+impl FromStr for Timestamp {
+    type Err = InvalidId;
+
+    /// Accepts RFC 3339 with any offset and converts it to UTC.
+    fn from_str(input: &str) -> Result<Self, InvalidId> {
+        DateTime::parse_from_rfc3339(input.trim()).map(|instant| Self(instant.to_utc())).map_err(|_| {
+            InvalidId { kind: "timestamp", input: input.to_owned(), problem: IdProblem::Malformed }
+        })
+    }
+}
+
+text_codec!(Timestamp);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +226,26 @@ mod tests {
         assert_eq!(serde_json::to_string(&Year(2019)).unwrap(), "2019");
         assert_eq!(serde_json::to_string(&PageNumber::FIRST).unwrap(), "1");
         assert_eq!(serde_json::to_string(&WordIndex(0)).unwrap(), "0");
+    }
+
+    #[test]
+    fn should_store_timestamps_in_utc_with_milliseconds_when_given_any_offset() {
+        let stamp: Timestamp = "2026-09-09T23:34:00-07:00".parse().unwrap();
+        assert_eq!(stamp.to_string(), "2026-09-10T06:34:00.000Z");
+        assert_eq!(
+            "2026-12-15T10:00:00.123Z".parse::<Timestamp>().unwrap().to_string(),
+            "2026-12-15T10:00:00.123Z"
+        );
+        for junk in ["", "yesterday", "2026-13-01T00:00:00Z", "2026-12-15 10:00", "2026-12-15"] {
+            assert!(junk.parse::<Timestamp>().is_err(), "{junk:?}");
+        }
+    }
+
+    #[test]
+    fn should_read_back_the_text_sqlite_writes_when_stamping_rows() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let stamp: Timestamp =
+            db.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |row| row.get(0)).unwrap();
+        assert!(stamp <= Timestamp::now());
     }
 }

@@ -13,7 +13,7 @@ use crate::model::{
 };
 
 /// External identifiers. Any one that matches an existing work identifies it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct WorkIds {
     pub openalex: Option<OpenAlexWorkId>,
     pub doi: Option<Doi>,

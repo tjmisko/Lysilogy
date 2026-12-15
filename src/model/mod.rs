@@ -40,16 +40,17 @@ mod unit;
 mod vocabulary;
 
 pub use identifier::{
-    ArxivId, ContentHash, Doi, IdProblem, InvalidId, IssnL, LibraryPath, OpenAlexAuthor, OpenAlexAuthorId,
-    OpenAlexEntity, OpenAlexId, OpenAlexSource, OpenAlexSourceId, OpenAlexTopic, OpenAlexTopicId,
-    OpenAlexWork, OpenAlexWorkId, Orcid,
+    ArxivId, ContentHash, Doi, IdProblem, InvalidId, IssnL, LibraryPath, NotePath, OpenAlexAuthor,
+    OpenAlexAuthorId, OpenAlexEntity, OpenAlexId, OpenAlexSource, OpenAlexSourceId, OpenAlexTopic,
+    OpenAlexTopicId, OpenAlexWork, OpenAlexWorkId, Orcid, SessionId, TagColor,
 };
 pub use row::{
-    AssertionId, CitesId, CopyId, ModelRunId, PassageId, PersonId, SectionId, TopicId, VenueId, WorkId,
+    AssertionId, CitesId, CopyId, EventId, HighlightId, ListId, ListNodeId, ModelRunId, PassageId, PersonId,
+    SectionId, TagId, TopicId, VenueId, WorkId,
 };
-pub use unit::{PageNumber, Rect, WordIndex, Year};
+pub use unit::{PageNumber, Rect, Timestamp, WordIndex, Year};
 pub use vocabulary::{
-    AssertionStatus, CitationRole, CopyFormat, CopyVersion, Engagement, HighlightOrigin, Identification,
-    ListEdgeKind, ListNodeKind, ModelRunStatus, ReadingStatus, SectionKind, Source, SubjectKind, Term,
-    UnknownTerm, VenueKind, WorkKind,
+    AssertionStatus, CitationRole, CopyFormat, CopyVersion, Engagement, EventKind, HighlightKind,
+    HighlightOrigin, Identification, ListEdgeKind, ListNodeKind, ModelRunStatus, ReadingStatus, SectionKind,
+    Source, SubjectKind, Term, UnknownTerm, VenueKind, WorkKind, WorkMark,
 };

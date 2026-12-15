@@ -466,7 +466,119 @@ impl FromStr for LibraryPath {
     }
 }
 
-text_codec!(Doi, ArxivId, Orcid, IssnL, ContentHash, LibraryPath);
+// Note path
+
+/// A Markdown note below the notes root: a library path with its extension replaced by
+/// `.md`, so a note sits where its file sits in the library.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NotePath(String);
+
+impl NotePath {
+    /// The note for a library file: `papers/Smith.pdf` becomes `papers/Smith.md`.
+    #[must_use]
+    pub fn for_file(file: &LibraryPath) -> Self {
+        let path = file.as_str();
+        let name_start = path.rfind('/').map_or(0, |slash| slash + 1);
+        let stem_end = match path[name_start..].rfind('.') {
+            Some(dot) if dot > 0 => name_start + dot,
+            _ => path.len(),
+        };
+        Self(format!("{}.md", &path[..stem_end]))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for NotePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for NotePath {
+    type Err = InvalidId;
+
+    fn from_str(input: &str) -> Result<Self, InvalidId> {
+        let path: LibraryPath =
+            input.parse().map_err(|error: InvalidId| InvalidId { kind: "note path", ..error })?;
+        let name = path.as_str().rsplit('/').next().unwrap_or_default();
+        let markdown =
+            name.rsplit_once('.').is_some_and(|(stem, extension)| !stem.is_empty() && extension == "md");
+        if !markdown {
+            return Err(invalid("note path", input, IdProblem::Malformed));
+        }
+        Ok(Self(path.0))
+    }
+}
+
+// Tag colour
+
+/// A tag's colour as `#rrggbb` in lowercase. Parsing accepts uppercase hex digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TagColor([u8; 3]);
+
+impl fmt::Display for TagColor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [red, green, blue] = self.0;
+        write!(f, "#{red:02x}{green:02x}{blue:02x}")
+    }
+}
+
+impl FromStr for TagColor {
+    type Err = InvalidId;
+
+    fn from_str(input: &str) -> Result<Self, InvalidId> {
+        let fail = || invalid("tag colour", input, IdProblem::Malformed);
+        let hex = input.strip_prefix('#').ok_or_else(fail)?;
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(fail());
+        }
+        let channel = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).map_err(|_| fail());
+        Ok(Self([channel(0)?, channel(2)?, channel(4)?]))
+    }
+}
+
+// Reader session
+
+/// A reading session, named by the browser tab that opened it: 1 to 64 ASCII letters,
+/// digits, `-` or `_`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SessionId(String);
+
+impl SessionId {
+    pub const MAX_LEN: usize = 64;
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for SessionId {
+    type Err = InvalidId;
+
+    fn from_str(input: &str) -> Result<Self, InvalidId> {
+        if input.is_empty() {
+            return Err(invalid("session ID", input, IdProblem::Empty));
+        }
+        let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+        if input.len() > Self::MAX_LEN || !input.bytes().all(allowed) {
+            return Err(invalid("session ID", input, IdProblem::Malformed));
+        }
+        Ok(Self(input.to_owned()))
+    }
+}
+
+text_codec!(Doi, ArxivId, Orcid, IssnL, ContentHash, LibraryPath, NotePath, TagColor, SessionId);
 
 #[cfg(test)]
 mod tests {
@@ -695,6 +807,51 @@ mod tests {
             ["/etc/passwd", "../a.pdf", "a/../../b.pdf", "a//b.pdf", "./a.pdf", "a/", "a\\b.pdf", "a\0.pdf"]
         {
             assert_eq!(problem::<LibraryPath>(junk), IdProblem::Malformed, "{junk:?}");
+        }
+    }
+
+    // Reader session
+
+    #[test]
+    fn should_refuse_a_session_id_when_it_is_empty_long_or_has_other_characters() {
+        assert_eq!(normal::<SessionId>("tab-3f2a_9"), "tab-3f2a_9");
+        assert_eq!(problem::<SessionId>(""), IdProblem::Empty);
+        for input in ["a b", "a/b", "ä", "x".repeat(65).as_str(), "../x", "a\n"] {
+            assert_eq!(problem::<SessionId>(input), IdProblem::Malformed, "{input:?}");
+        }
+        assert!("x".repeat(64).parse::<SessionId>().is_ok());
+    }
+
+    // Note path
+
+    #[test]
+    fn should_replace_the_extension_with_md_when_naming_a_files_note() {
+        let note = |path: &str| NotePath::for_file(&path.parse().unwrap()).to_string();
+        assert_eq!(note("Author - Paper.pdf"), "Author - Paper.md");
+        assert_eq!(note("Fetched/日本語 - Author.PDF"), "Fetched/日本語 - Author.md");
+        assert_eq!(note("v1.2/paper"), "v1.2/paper.md");
+        assert_eq!(note("a/.hidden"), "a/.hidden.md");
+        assert_eq!(note("Paper.v2.epub"), "Paper.v2.md");
+    }
+
+    #[test]
+    fn should_refuse_a_note_path_when_it_escapes_the_root_or_is_not_markdown() {
+        for input in
+            ["../Paper.md", "/Paper.md", "a/../../b.md", "a\\b.md", "", "Paper.txt", "a/.md", "a//b.md"]
+        {
+            assert!(input.parse::<NotePath>().is_err(), "{input:?}");
+        }
+        assert_eq!(normal::<NotePath>("Fetched/Paper.md"), "Fetched/Paper.md");
+    }
+
+    // Tag colour
+
+    #[test]
+    fn should_lowercase_a_tag_colour_when_given_uppercase_hex() {
+        assert_eq!(normal::<TagColor>("#1A2b3C"), "#1a2b3c");
+        assert_eq!(normal::<TagColor>("#000000"), "#000000");
+        for input in ["", "#", "1a2b3c", "#1a2b3", "#1a2b3c4", "#gggggg", "red", "#1a2b3ä"] {
+            assert_eq!(problem::<TagColor>(input), IdProblem::Malformed, "{input:?}");
         }
     }
 }

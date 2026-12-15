@@ -3,9 +3,9 @@
 
 use lysilogy::Store;
 use lysilogy::model::{
-    AssertionStatus, CitationRole, CopyFormat, CopyVersion, Engagement, HighlightOrigin, Identification,
-    ListEdgeKind, ListNodeKind, ModelRunStatus, ReadingStatus, SectionKind, Source, SubjectKind, Term,
-    VenueKind, WorkKind,
+    AssertionStatus, CitationRole, CopyFormat, CopyVersion, Engagement, EventKind, HighlightKind,
+    HighlightOrigin, Identification, ListEdgeKind, ListNodeKind, ModelRunStatus, ReadingStatus, SectionKind,
+    Source, SubjectKind, Term, VenueKind, WorkKind, WorkMark,
 };
 
 /// One row in every table that stores a vocabulary.
@@ -26,6 +26,8 @@ const ROWS: &str = "
     INSERT INTO list_node (id, list_id, kind, work_id, label, ordinal) VALUES (1, 1, 'work', 1, NULL, 0);
     INSERT INTO list_node (id, list_id, kind, work_id, label, ordinal) VALUES (2, 1, 'topic', NULL, 'T', 1);
     INSERT INTO list_edge (list_id, from_node, to_node, kind) VALUES (1, 1, 2, 'covers');
+    INSERT INTO event (id, at, session, client_seq, kind) VALUES (1, 'now', 's', 0, 'paper_opened');
+    INSERT INTO work_mark (work_id, mark, updated_at) VALUES (1, 'pinned', 'now');
 ";
 
 fn database() -> (tempfile::TempDir, rusqlite::Connection) {
@@ -69,6 +71,9 @@ fn should_accept_every_term_and_refuse_others_when_written_to_its_column() {
     check::<Source>(&db, "assertion", "source");
     check::<AssertionStatus>(&db, "assertion", "status");
     check::<HighlightOrigin>(&db, "highlight", "origin");
+    check::<HighlightKind>(&db, "highlight", "kind");
+    check::<EventKind>(&db, "event", "kind");
+    check::<WorkMark>(&db, "work_mark", "mark");
     check::<ReadingStatus>(&db, "reading_state", "status");
     check::<ListEdgeKind>(&db, "list_edge", "kind");
 }
@@ -87,4 +92,39 @@ fn should_accept_every_list_node_kind_when_its_work_or_label_matches() {
     let refused =
         db.execute("UPDATE list_node SET kind = 'paper', work_id = NULL, label = 'L' WHERE id = 1", []);
     assert!(refused.is_err());
+}
+
+#[test]
+fn should_keep_highlights_and_events_when_migrating_a_version_2_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("graph.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("../migrations/0001_graph.sql")).unwrap();
+    db.execute_batch(include_str!("../migrations/0002_ingest.sql")).unwrap();
+    db.execute_batch(
+        "PRAGMA user_version = 2;
+         INSERT INTO work (id, title) VALUES (1, 'A');
+         INSERT INTO copy (id, work_id, sha256, path, format, added_at) VALUES (1, 1, 'h', 'a.pdf', 'pdf', 'now');
+         INSERT INTO passage (id, copy_id, page, start_word, end_word, text) VALUES (1, 1, 1, 0, 0, 'x');
+         INSERT INTO highlight (id, passage_id, origin, kind, note, created_at) VALUES (1, 1, 'user', 'odd', NULL, 't');
+         INSERT INTO event (id, at, session, kind, page) VALUES (7, 't', 's', 'paper_opened', 0);
+         INSERT INTO list (id, name, created_at) VALUES (1, 'L', 't');",
+    )
+    .unwrap();
+    drop(db);
+    drop(Store::open(&path).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let highlight: (String, String) = db
+        .query_row("SELECT kind, note FROM highlight WHERE id = 1", [], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap();
+    assert_eq!(highlight, ("note".to_owned(), String::new()));
+    let event: (i64, Option<i64>) = db
+        .query_row("SELECT client_seq, page FROM event WHERE id = 7", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(event, (7, None));
+    let updated: String =
+        db.query_row("SELECT updated_at FROM list WHERE id = 1", [], |row| row.get(0)).unwrap();
+    assert_eq!(updated, "t");
 }
