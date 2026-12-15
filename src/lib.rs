@@ -2,6 +2,7 @@
 //! reads it.
 
 pub mod extract;
+pub mod identify;
 pub mod model;
 pub mod store;
 
