@@ -131,9 +131,22 @@ impl<E: OpenAlexEntity> FromStr for OpenAlexId<E> {
         if trimmed.is_empty() {
             return Err(fail(IdProblem::Empty));
         }
-        let last_segment = trimmed.rsplit('/').next().unwrap_or(trimmed);
+        let last_segment = match trimmed.rsplit_once('/') {
+            None => trimmed,
+            Some((url, last_segment)) => {
+                let host = strip_prefix_ignoring_case(url, &["https://", "http://"]);
+                let host = host.split('/').next().unwrap_or(host);
+                if !host.eq_ignore_ascii_case("openalex.org")
+                    && !host.eq_ignore_ascii_case("api.openalex.org")
+                {
+                    return Err(fail(IdProblem::Malformed));
+                }
+                last_segment
+            }
+        };
         let mut chars = last_segment.chars();
-        let prefix = chars.next().map(|c| c.to_ascii_uppercase()).ok_or(fail(IdProblem::Malformed))?;
+        let prefix =
+            chars.next().map(|c| c.to_ascii_uppercase()).ok_or_else(|| fail(IdProblem::Malformed))?;
         let digits = chars.as_str();
         if !prefix.is_ascii_alphabetic() || !all_digits(digits) {
             return Err(fail(IdProblem::Malformed));
@@ -326,7 +339,7 @@ impl FromStr for Orcid {
             trimmed,
             &["https://orcid.org/", "http://orcid.org/", "orcid.org/", "orcid:"],
         );
-        let (digits, check) = grouped_digits::<15>(bare).ok_or(fail(IdProblem::Malformed))?;
+        let (digits, check) = grouped_digits::<15>(bare).ok_or_else(|| fail(IdProblem::Malformed))?;
         // ISO 7064 MOD 11-2.
         let total = digits.iter().fold(0u32, |total, &digit| (total + u32::from(digit)) * 2);
         if (12 - total % 11) % 11 != u32::from(check) {
@@ -362,7 +375,7 @@ impl FromStr for IssnL {
         if trimmed.is_empty() {
             return Err(fail(IdProblem::Empty));
         }
-        let (digits, check) = grouped_digits::<7>(trimmed).ok_or(fail(IdProblem::Malformed))?;
+        let (digits, check) = grouped_digits::<7>(trimmed).ok_or_else(|| fail(IdProblem::Malformed))?;
         let weighted: u32 =
             digits.iter().zip((2..=8).rev()).map(|(&digit, weight)| u32::from(digit) * weight).sum();
         if (11 - weighted % 11) % 11 != u32::from(check) {
@@ -405,13 +418,14 @@ impl FromStr for ContentHash {
         if trimmed.is_empty() {
             return Err(fail(IdProblem::Empty));
         }
-        let nibbles = trimmed.chars().map(|c| c.to_digit(16)).collect::<Option<Vec<u32>>>();
-        let Some(nibbles) = nibbles.filter(|n| n.len() == 64) else {
+        let hex = trimmed.as_bytes();
+        if hex.len() != 64 {
             return Err(fail(IdProblem::Malformed));
-        };
+        }
         let mut digest = [0u8; 32];
-        for (byte, [high, low]) in digest.iter_mut().zip(nibbles.as_chunks::<2>().0) {
-            *byte = (high * 16 + low) as u8;
+        let nibble = |b: u8| char::from(b).to_digit(16).ok_or_else(|| fail(IdProblem::Malformed));
+        for (byte, &[high, low]) in digest.iter_mut().zip(hex.as_chunks::<2>().0) {
+            *byte = (nibble(high)? * 16 + nibble(low)?) as u8;
         }
         Ok(Self(digest))
     }
@@ -474,6 +488,10 @@ mod tests {
             "Ω123",
             "https://openalex.org/",
             "W99999999999999999999999",
+            "https://doi.org/10.1/W12",
+            "https://example.org/works/W12",
+            "openalex.org.evil.example/W12",
+            "/W12",
         ] {
             assert_eq!(problem::<OpenAlexWorkId>(junk), IdProblem::Malformed, "{junk:?}");
         }
