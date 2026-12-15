@@ -26,11 +26,11 @@ fn run_of(custom_id: &str) -> Option<ModelRunId> {
     custom_id.strip_prefix("run-")?.parse().ok().map(ModelRunId)
 }
 
-/// A run that ended without a reply and was not billed.
-fn unbilled(error: String) -> RunEnd {
+/// A run that ended without a usable reply, billed `cost`.
+fn request_failed(error: String, cost: Option<Usd>) -> RunEnd {
     RunEnd {
         usage: None,
-        cost: Some(Usd::ZERO),
+        cost,
         failure: Some((RunFailure::Request, error)),
         output: None,
         admitted: 0,
@@ -91,10 +91,13 @@ impl Runner {
         }
         let (mut pending, mut sent, mut unfunded) = (Pending::default(), 0, Vec::new());
         for (copy, plan) in by_copy {
-            let plan: Vec<_> = plan
-                .into_iter()
-                .filter(|&(task, model)| !self.done(copy, task, model).unwrap_or(false))
-                .collect();
+            let mut todo = Vec::with_capacity(plan.len());
+            for (task, model) in plan {
+                if !self.done(copy, task, model)? {
+                    todo.push((task, model));
+                }
+            }
+            let plan = todo;
             if plan.is_empty() {
                 continue;
             }
@@ -145,7 +148,7 @@ impl Runner {
         Ok((sent, unfunded))
     }
 
-    /// Sends one batch and marks its runs; if the API refuses it, the runs fail unbilled.
+    /// Sends one batch and marks its runs; if the API refuses it, the runs fail at no cost.
     async fn send(&self, pending: Pending) -> Result<usize> {
         let count = pending.runs.len();
         let refused = match self.clients.submit_batch(pending.requests).await {
@@ -161,7 +164,7 @@ impl Runner {
         };
         let mut store = lock(&self.store);
         for &run in &pending.runs {
-            store.finish_run(run, &unbilled(refused.clone()), None)?;
+            store.finish_run(run, &request_failed(refused.clone(), Some(Usd::ZERO)), None)?;
         }
         Err(FieldsError::BatchRefused(refused))
     }
@@ -190,26 +193,33 @@ impl Runner {
         let mut paper: Option<Paper> = None;
         for run in runs {
             let Some(model) = ModelAlias::from_id(&run.model) else {
-                let end = unbilled(format!("{} is not a model this build knows", run.model));
+                let end =
+                    request_failed(format!("{} is not a model this build knows", run.model), Some(Usd::ZERO));
                 lock(&self.store).finish_run(run.id, &end, None)?;
                 continue;
             };
-            if paper.as_ref().is_none_or(|paper| paper.copy != run.copy) {
-                paper = match Paper::load(&self.store, &self.library, run.copy) {
-                    Ok(loaded) => Some(loaded),
-                    Err(error) => {
-                        progress(Err(error));
-                        continue;
-                    }
-                };
-            }
-            let Some(paper) = &paper else { continue };
             let reply = match outcomes.remove(&run.id) {
                 Some(outcome) => outcome.reply(model.id()).map_err(|error| (error, Some(Usd::ZERO))),
                 None => Err(("the batch results do not include this request".to_owned(), Some(Usd::ZERO))),
             };
-            let (end, writes) = settle(run.task, reply, &paper.text());
+            let loaded = match paper.take() {
+                Some(loaded) if loaded.copy == run.copy => loaded,
+                _ => match Paper::load(&self.store, &self.library, run.copy) {
+                    Ok(loaded) => loaded,
+                    Err(error) => {
+                        // The reply cannot be admitted, but the run still ends, billed for
+                        // the reply, so the batch is not waited on again.
+                        let cost = reply.as_ref().map_or(Some(Usd::ZERO), |reply| reply.cost);
+                        let end = request_failed(format!("could not load the paper: {error}"), cost);
+                        lock(&self.store).finish_run(run.id, &end, None)?;
+                        progress(Err(error));
+                        continue;
+                    }
+                },
+            };
+            let (end, writes) = settle(run.task, reply, &loaded.text());
             lock(&self.store).finish_run(run.id, &end, writes.as_ref())?;
+            paper = Some(loaded);
             let seconds = (crate::model::Timestamp::now().get() - run.started_at.get()).as_seconds_f64();
             let outcome = Outcome { copy: run.copy, task: run.task, model, run: run.id, end, seconds };
             progress(Ok(&outcome));
@@ -231,8 +241,8 @@ mod tests {
     }
 
     #[test]
-    fn should_fail_unbilled_when_a_batch_request_has_no_reply() {
-        let end = unbilled("expired".to_owned());
+    fn should_fail_at_no_cost_when_a_batch_request_has_no_reply() {
+        let end = request_failed("expired".to_owned(), Some(Usd::ZERO));
         assert_eq!(end.cost, Some(Usd::ZERO));
         assert!(matches!(end.failure, Some((RunFailure::Request, _))));
     }
