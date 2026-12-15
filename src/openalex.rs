@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
+use crate::config::{ApiKey, ContactEmail};
 use crate::model::{
     ArxivId, ContentHash, Doi, IssnL, OpenAlexAuthorId, OpenAlexSourceId, OpenAlexTopicId, OpenAlexWorkId,
     Orcid, VenueKind, WorkKind,
@@ -269,7 +270,8 @@ pub struct Usage {
 
 pub struct OpenAlex {
     http: reqwest::Client,
-    mailto: Option<String>,
+    contact: Option<ContactEmail>,
+    api_key: Option<ApiKey>,
     cache: PathBuf,
     next_turn: Mutex<Instant>,
     requests: AtomicU64,
@@ -281,9 +283,9 @@ pub struct OpenAlex {
 }
 
 impl OpenAlex {
-    /// A client that caches responses under `cache` and, with `mailto`, joins the
-    /// polite pool.
-    pub fn new(cache: &Path, mailto: Option<String>) -> Result<Self> {
+    /// A client that caches responses under `cache`. With `contact` it joins the polite
+    /// pool; with `api_key` it spends the key's daily budget.
+    pub fn new(cache: &Path, contact: Option<ContactEmail>, api_key: Option<ApiKey>) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .user_agent(concat!("lysilogy/", env!("CARGO_PKG_VERSION")))
@@ -293,7 +295,8 @@ impl OpenAlex {
             .map_err(|source| OpenAlexError::Cache { path: cache.to_owned(), source })?;
         Ok(Self {
             http,
-            mailto: mailto.filter(|mailto| !mailto.trim().is_empty()),
+            contact,
+            api_key,
             cache: cache.to_owned(),
             next_turn: Mutex::new(Instant::now()),
             requests: AtomicU64::new(0),
@@ -375,8 +378,11 @@ impl OpenAlex {
             return Ok(Some(value).filter(|value| !value.is_null()));
         }
         let mut request = url;
-        if let Some(mailto) = &self.mailto {
-            request.query_pairs_mut().append_pair("mailto", mailto);
+        if let Some(contact) = &self.contact {
+            request.query_pairs_mut().append_pair("mailto", contact.as_str());
+        }
+        if let Some(key) = &self.api_key {
+            request.query_pairs_mut().append_pair("api_key", key.expose());
         }
         let body = self.fetch(&request, &path).await?;
         let value = match &body {
@@ -396,7 +402,7 @@ impl OpenAlex {
     }
 
     /// The body at `request`, or `None` for a 404. `path` names the request in errors,
-    /// which must never show the contact address.
+    /// which must never show the contact address or the API key.
     async fn fetch(&self, request: &Url, path: &str) -> Result<Option<Vec<u8>>> {
         let mut backoff = Duration::from_secs(1);
         for attempt in 1..=MAX_ATTEMPTS {
@@ -589,7 +595,7 @@ mod tests {
     #[tokio::test]
     async fn should_answer_from_the_cache_without_a_request_when_a_response_was_stored() {
         let dir = tempfile::tempdir().unwrap();
-        let client = OpenAlex::new(dir.path(), None).unwrap();
+        let client = OpenAlex::new(dir.path(), None, None).unwrap();
         let url = endpoint(&["works", "W1"]).unwrap();
         std::fs::write(dir.path().join(cache_name(&url)), r#"{"id": "W1"}"#).unwrap();
         let value = client.get(url).await.unwrap();

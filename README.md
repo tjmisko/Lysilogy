@@ -14,53 +14,72 @@ archived at [tjmisko/lysilogy-legacy](https://github.com/tjmisko/lysilogy-legacy
 - Poppler's `pdftotext` and `pdfinfo` on the `PATH`
 - Network access to `api.openalex.org` for the first ingest
 
-No model API key is needed yet. Model-generated fields (P3 in the plan) will need
-`ANTHROPIC_API_KEY` and `OPENROUTER_API_KEY`.
+No model API key is needed yet. Model-generated fields (P3 in the plan) will read the
+Anthropic and OpenRouter keys from the files the config names.
 
-## Library layout
+## Configuration
 
-All paths below are relative to the repository root, and all three directories are
-gitignored:
+Settings come from a TOML file, `~/.config/lysilogy/config.toml` (under
+`$XDG_CONFIG_HOME` when that is set), or the file `--config` names. No environment
+variable is read for settings. Start from the example:
 
-- `local-articles/`: your PDFs (and EPUBs, which are recorded but not extracted). Create it
-  and copy the files in; subdirectories are scanned too.
-- `.lysilogy/`: the data directory, made by `ingest`. It holds `graph.db` and the OpenAlex
-  response cache.
-- `Notes/`: one Markdown note per paper, made by `serve` when you first open a note.
+```sh
+mkdir -p ~/.config/lysilogy
+cp config.example.toml ~/.config/lysilogy/config.toml
+```
 
-Each command takes `--library`, `--data` and (for `serve`) `--notes` to use other paths.
+| Key | Meaning |
+|---|---|
+| `library` | Your PDFs (and EPUBs, which are recorded but not extracted); subdirectories are scanned too |
+| `data` | The data directory, made by `ingest`: `graph.db` and the OpenAlex response cache |
+| `notes` | One Markdown note per paper, made by `serve` when you first open a note |
+| `vimrc` | Vim configuration for the notes editor; a missing file is read as empty |
+| `web` | The built frontend (`web/dist`); optional |
+| `bind` | Where `serve` listens; default `127.0.0.1:7319` |
+| `[openalex] contact_email` | Sent with each OpenAlex request; optional |
+| `[openalex] api_key_file` | A file holding an OpenAlex API key; optional |
+| `[providers.anthropic] api_key_file`, `[providers.openrouter] api_key_file` | Files holding the model API keys |
+| `[models]` | The model for each task (none yet) |
+| `[budget] max_usd` | The most model calls may cost over the store's lifetime; 0, the default, allows none |
+
+`library`, `data`, `notes` and `vimrc` are required. Paths may start with `~/`; other
+relative paths are relative to the config file. Keys stay in their own files: the config
+names the files, and a command reads a key only when it needs it. An unknown key or a bad
+value stops every command with an error naming the file, line and key.
+
+The flags `--library`, `--data`, `--notes`, `--vimrc`, `--web` and `--bind` override the
+file for one run; their paths are relative to the working directory.
 
 ## Ingest
 
 ```sh
-export LYSILOGY_CONTACT_EMAIL=you@example.org   # OpenAlex polite pool
-cargo run --release -- ingest   # --library local-articles --data .lysilogy
+cargo run --release -- ingest
 cargo run --release -- stats
 ```
 
 `ingest` hashes the PDFs and EPUBs under the library, extracts PDF text and word
 positions with Poppler, identifies each paper, and pulls its OpenAlex record, references
-and most-cited citing works into `.lysilogy/graph.db`. It prints what it found and the
+and most-cited citing works into `graph.db` in the data directory. It prints what it found and the
 time each phase took; progress goes to stderr.
 
-OpenAlex responses are cached in `.lysilogy/cache/openalex`, so a rerun or a rebuild of
+OpenAlex responses are cached in `cache/openalex` in the data directory, so a rerun or a rebuild of
 the database asks for nothing new. A rerun with no new files takes well under a second;
 only new or moved files are processed, and unidentified files are tried again from the
-cache. Without an OpenAlex API key each IP gets 1,000 credits a day, and a cold ingest of
+cache. Without an OpenAlex API key (`[openalex] api_key_file`) each IP gets 1,000 credits a day, and a cold ingest of
 about 140 papers uses about 330 of them.
 
 ## Serve
 
 ```sh
 (cd web && npm ci && npm run build)
-cargo run --release -- serve    # --bind 127.0.0.1:7319 --notes Notes --vimrc .vimrc
+cargo run --release -- serve
 ```
 
-Then open <http://127.0.0.1:7319>. `serve` answers the HTTP API in
-[docs/api.md](docs/api.md) from `.lysilogy/graph.db` and serves the built frontend from
-`web/dist` (without a build it serves the API alone and says so). Notes are Markdown files
-in `Notes/`, named after each PDF. `--vimrc` names an optional Vim configuration for the
-notes editor. Press `?` in the app for the key map.
+Then open the `bind` address, <http://127.0.0.1:7319> by default. `serve` answers the
+HTTP API in [docs/api.md](docs/api.md) from `graph.db` in the data directory and serves the
+built frontend from `web` (without a build it serves the API alone and says so). Notes are
+Markdown files in `notes`, named after each PDF, edited with the `vimrc` configuration.
+Press `?` in the app for the key map.
 
 ## Development
 

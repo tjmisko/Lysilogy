@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use crate::config::{ApiKey, ContactEmail};
 use crate::extract::{EXTRACTOR_VERSION, ExtractError, extract};
 use crate::identify::{Evidence, Found, Identifiers, Mismatch, front_matter, title_key};
 use crate::library::{LibraryError, hash_file, scan};
@@ -49,7 +50,8 @@ pub struct Options {
     pub library: PathBuf,
     pub cache: PathBuf,
     /// The contact address for OpenAlex's polite pool.
-    pub mailto: Option<String>,
+    pub contact: Option<ContactEmail>,
+    pub api_key: Option<ApiKey>,
 }
 
 /// What one ingest run did.
@@ -96,7 +98,7 @@ pub async fn run(store: &mut Store, options: &Options) -> Result<Report, IngestE
     report.phases.push(("extract", started.elapsed()));
 
     let started = Instant::now();
-    let client = Arc::new(OpenAlex::new(&options.cache, options.mailto.clone())?);
+    let client = Arc::new(OpenAlex::new(&options.cache, options.contact.clone(), options.api_key.clone())?);
     identify_and_fetch(store, &client, &mut report).await?;
     report.usage = client.usage();
     report.phases.push(("identify and fetch", started.elapsed()));

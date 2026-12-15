@@ -1,11 +1,11 @@
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use lysilogy::Store;
-use lysilogy::api::{self, Config, Db};
+use lysilogy::api::{self, Db};
+use lysilogy::config::{self, Config, KeyFile, Overrides};
 use lysilogy::identify::Mismatch;
 use lysilogy::ingest::{self, Options, Report};
 use lysilogy::openalex::CITING_CAP;
@@ -14,6 +14,11 @@ use lysilogy::store::Stats;
 #[derive(Parser)]
 #[command(version, about = "A keyboard-first atlas and reader for research literatures")]
 struct Cli {
+    /// The config file [default: ~/.config/lysilogy/config.toml]
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    #[command(flatten)]
+    overrides: Overrides,
     #[command(subcommand)]
     command: Command,
 }
@@ -21,33 +26,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Scan the library, extract new PDFs, and pull their works from OpenAlex.
-    Ingest {
-        #[arg(long, default_value = "local-articles")]
-        library: PathBuf,
-        #[arg(long, default_value = ".lysilogy")]
-        data: PathBuf,
-    },
+    Ingest,
     /// Count what the store holds.
-    Stats {
-        #[arg(long, default_value = ".lysilogy")]
-        data: PathBuf,
-    },
+    Stats,
     /// Serve the HTTP API and the built frontend.
-    Serve {
-        #[arg(long, default_value = "127.0.0.1:7319")]
-        bind: SocketAddr,
-        #[arg(long, default_value = "local-articles")]
-        library: PathBuf,
-        #[arg(long, default_value = ".lysilogy")]
-        data: PathBuf,
-        #[arg(long, default_value = "Notes")]
-        notes: PathBuf,
-        #[arg(long, default_value = ".vimrc")]
-        vimrc: PathBuf,
-        /// The built frontend; the API is served alone when it is missing.
-        #[arg(long, default_value = "web/dist")]
-        web: PathBuf,
-    },
+    Serve,
 }
 
 /// Read-only connections beside the writer.
@@ -59,13 +42,19 @@ fn open_store(data: &std::path::Path) -> Result<Store, Box<dyn std::error::Error
 }
 
 async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let path = match cli.config {
+        Some(path) => path,
+        None => config::default_path()?,
+    };
+    let config = Config::load(&path, cli.overrides)?;
     match cli.command {
-        Command::Ingest { library, data } => {
-            let mut store = open_store(&data)?;
+        Command::Ingest => {
+            let mut store = open_store(&config.data)?;
             let options = Options {
-                library,
-                cache: data.join("cache").join("openalex"),
-                mailto: std::env::var("LYSILOGY_CONTACT_EMAIL").ok(),
+                library: config.library,
+                cache: config.data.join("cache").join("openalex"),
+                contact: config.openalex.contact_email,
+                api_key: config.openalex.api_key_file.as_ref().map(KeyFile::read).transpose()?,
             };
             let started = Instant::now();
             let report = ingest::run(&mut store, &options).await?;
@@ -74,16 +63,17 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!();
             print_stats(&store.stats(CITING_CAP)?);
         }
-        Command::Stats { data } => print_stats(&open_store(&data)?.stats(CITING_CAP)?),
-        Command::Serve { bind, library, data, notes, vimrc, web } => {
-            std::fs::create_dir_all(&data)?;
-            let db = Db::open(&data.join("graph.db"), READERS)?;
-            let web = web.join("index.html").is_file().then_some(web);
+        Command::Stats => print_stats(&open_store(&config.data)?.stats(CITING_CAP)?),
+        Command::Serve => {
+            std::fs::create_dir_all(&config.data)?;
+            let db = Db::open(&config.data.join("graph.db"), READERS)?;
+            let web = config.web.filter(|web| web.join("index.html").is_file());
             if web.is_none() {
                 eprintln!("no built frontend found; serving the API only (run `npm run build` in web/)");
             }
-            let router = api::router(db, Config { library, notes, vimrc, web });
-            api::serve(bind, router).await?;
+            let served =
+                api::Config { library: config.library, notes: config.notes, vimrc: config.vimrc, web };
+            api::serve(config.bind, api::router(db, served)).await?;
         }
     }
     Ok(())

@@ -1,0 +1,38 @@
+# Lysilogy configuration. Copy to ~/.config/lysilogy/config.toml (or
+# $XDG_CONFIG_HOME/lysilogy/config.toml), or pass --config. Flags such as --data and
+# --bind override these values. Paths may start with ~/; other relative paths are
+# relative to this file's directory.
+
+# Your PDFs and EPUBs; subdirectories are scanned too.
+library = "~/papers"
+# graph.db and the OpenAlex response cache; made on first use.
+data = "~/.local/share/lysilogy"
+# One Markdown note per paper.
+notes = "~/papers/Notes"
+# Vim configuration for the notes editor; a missing file is read as empty.
+vimrc = "~/.vimrc"
+# The built frontend (npm run build in web/). Leave out to serve the API alone.
+web = "~/src/lysilogy/web/dist"
+# Where `lysilogy serve` listens. Default 127.0.0.1:7319.
+bind = "127.0.0.1:7319"
+
+[openalex]
+# Sent as mailto with every request.
+contact_email = "you@example.org"
+# Optional: a file holding a free OpenAlex API key ($1 a day of credits instead of $0.10).
+# api_key_file = "~/.secrets/openalex_api_key"
+
+# API keys live in their own files, read only when a command needs them. Never put a
+# key in this file.
+[providers.anthropic]
+api_key_file = "~/.secrets/anthropic_api_key"
+
+[providers.openrouter]
+api_key_file = "~/.secrets/openrouter_api_key"
+
+# The model for each task.
+[models]
+
+[budget]
+# The most model calls may cost over the store's lifetime, in US dollars. 0 allows none.
+max_usd = 0

@@ -2,6 +2,7 @@
 //! reads it.
 
 pub mod api;
+pub mod config;
 pub mod extract;
 pub mod identify;
 pub mod ingest;

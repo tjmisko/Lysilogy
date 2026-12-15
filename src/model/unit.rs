@@ -1,4 +1,4 @@
-//! Units: years, pages and word positions.
+//! Units: years, pages, word positions and money.
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -31,6 +31,48 @@ impl ToSql for Year {
 impl FromSql for Year {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         i32::column_result(value).map(Self)
+    }
+}
+
+/// An amount of US dollars: finite and not negative.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default, Serialize, Deserialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct Usd(f64);
+
+impl Usd {
+    pub const ZERO: Self = Self(0.0);
+
+    #[must_use]
+    pub fn get(self) -> f64 {
+        self.0
+    }
+}
+
+/// An amount that is negative, infinite or not a number.
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+#[error("a dollar amount must be a finite number, zero or more")]
+pub struct InvalidUsd;
+
+impl TryFrom<f64> for Usd {
+    type Error = InvalidUsd;
+
+    fn try_from(amount: f64) -> Result<Self, InvalidUsd> {
+        if !amount.is_finite() || amount < 0.0 {
+            return Err(InvalidUsd);
+        }
+        Ok(Self(amount))
+    }
+}
+
+impl From<Usd> for f64 {
+    fn from(amount: Usd) -> Self {
+        amount.0
+    }
+}
+
+impl fmt::Display for Usd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "${:.2}", self.0)
     }
 }
 

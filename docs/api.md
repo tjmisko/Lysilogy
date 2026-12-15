@@ -1,7 +1,8 @@
 # HTTP API
 
-`lysilogy serve` runs it (default `127.0.0.1:7319`; `--bind`, `--library`, `--data`,
-`--notes`, `--vimrc`, `--web`). The code is in `src/api/`; the types it returns are in
+`lysilogy serve` runs it on the config file's `bind` address (default `127.0.0.1:7319`),
+with the `library`, `data`, `notes`, `vimrc` and `web` it names (see the README; each has
+a flag of the same name). The code is in `src/api/`; the types it returns are in
 `src/store/`. Routes follow the ontology: a **work** is the paper as an idea, a **copy**
 is one file of it. The reader opens a copy; reading state, lists and graph reads belong
 to works.
@@ -26,7 +27,7 @@ absent from responses, not empty.
 | `GET /api/works/{work}` | Identifiers, title, year, kind, OpenAlex abstract, venue, authors, topics, copies, citation counts, reading state |
 | `GET /api/works/{work}/references` | Works it cites, oldest first, paged |
 | `GET /api/works/{work}/cited-by` | Works citing it, oldest first, paged |
-| `GET /api/works/{work}/neighbourhood?hops=1..3&limit=` | Works within `hops` citations, nearest first, with `[citing, cited]` edges among them; `truncated` when the limit cut it |
+| `GET /api/works/{work}/neighbourhood?hops=1..3&limit=` | Works within `hops` citations, nearest first, with `[citing, cited]` edges among them; `truncated` when the limit cut it. `limit` defaults to 200 and is capped at 2,000; the store holds both caps |
 | `GET /api/people/{person}?since=YEAR` | The person, their works, and co-authors by shared works |
 | `GET /api/venues/{venue}?year=&offset=&limit=` | The venue, works per year, and its works newest first |
 
@@ -51,9 +52,9 @@ absent from responses, not empty.
 A copy's note is the one recorded for its work, else the file's path with `.md`; if
 another work already holds that name, the copy's ID is added (`Paper (copy 12).md`).
 The first save or open records the note for the work, so every copy of the work shares
-it and it stays put when the file moves. Notes are files under `--notes`, opened without
+it and it stays put when the file moves. Notes are files under `notes`, opened without
 following symlinks. Library files are
-served only if they resolve inside `--library`.
+served only if they resolve inside `library`.
 
 ## History
 
@@ -89,5 +90,5 @@ Every work card carries its `mark` and tag IDs, so graph views need no extra req
 
 ## Frontend
 
-Any other path serves a file from `--web` (`web/dist`), or `index.html` for the app's own
+Any other path serves a file from `web` (`web/dist`), or `index.html` for the app's own
 routes. Files under `assets/` are cached for a year; an unknown `/api/` path is a JSON 404.
