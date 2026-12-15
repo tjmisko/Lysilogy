@@ -50,6 +50,8 @@ pub enum FieldsError {
     NoWork(CopyId),
     #[error("could not read {}: {source}", path.display())]
     ReadPdf { path: PathBuf, source: std::io::Error },
+    #[error("no {0} key could be read; check [providers.{0}] api_key_file in the config file")]
+    NoKey(ProviderKind),
     #[error("the batch was not accepted: {0}")]
     BatchRefused(String),
     #[error("could not follow a batch: {0}")]
@@ -476,6 +478,9 @@ pub struct Outcome {
 impl Runner {
     /// Runs `task` on `paper` with `model` and records it.
     pub async fn run(&self, paper: &Paper, task: Task, model: ModelAlias) -> Result<Outcome> {
+        if !self.clients.has(model.provider()) {
+            return Err(FieldsError::NoKey(model.provider()));
+        }
         let version = prompt_version(task);
         let instructions = instructions(task);
         let request = paper.request(model, &instructions);

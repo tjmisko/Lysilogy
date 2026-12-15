@@ -61,6 +61,9 @@ impl Runner {
         if jobs.is_empty() {
             return Ok(Vec::new());
         }
+        if !self.clients.has(ProviderKind::Anthropic) {
+            return Err(FieldsError::NoKey(ProviderKind::Anthropic));
+        }
         let mut left = jobs;
         loop {
             let (sent, unfunded) = self.send_batches(left, progress).await?;

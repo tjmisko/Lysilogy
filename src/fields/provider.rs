@@ -595,6 +595,15 @@ impl Clients {
             .map_err(|source| CallError::Decode { provider: ProviderKind::Anthropic, source })
     }
 
+    /// Whether calls through `provider` have a key.
+    #[must_use]
+    pub const fn has(&self, provider: ProviderKind) -> bool {
+        match provider {
+            ProviderKind::Anthropic => self.anthropic.is_some(),
+            ProviderKind::OpenRouter => self.openrouter.is_some(),
+        }
+    }
+
     /// Sends `(custom_id, params)` requests as one Message Batch.
     pub async fn submit_batch(&self, requests: Vec<(String, Value)>) -> Result<BatchStatus, CallError> {
         let requests: Vec<Value> = requests
