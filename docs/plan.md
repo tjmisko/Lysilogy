@@ -123,3 +123,47 @@ Copied and trimmed, never imported:
 
 1. Test targets: the identification rate P2 must reach, how a glance field is graded, and
    which graph queries must work.
+
+## P2 results (2026-12-15)
+
+`lysilogy ingest` and `lysilogy stats` run on the full library. The library held 143
+files: 142 PDFs (133 at the top level, 9 in `Fetched/`) and one EPUB, recorded but not
+extracted.
+
+- **Time:** 69.6 s wall for a cold run with an empty cache (scan and hash 3.1 s, extract
+  6.3 s, identify and fetch 60.1 s; 521 OpenAlex requests, no retries, 132 MB peak
+  memory). Rebuilding the database from the response cache takes 24 s; a rerun with
+  nothing new takes under 0.1 s.
+- **Extraction:** 141 of 142 PDFs, 4,591 pages, 2.34M words with boxes. Borges, *The
+  Library of Babel* fails (`pdfinfo`: document stream is empty).
+- **Identification:** 127 of 141 extracted PDFs (90%): 76 by arXiv ID (the margin stamp
+  first), 29 by DOI, 22 by title. 126 library works (both AssemblyHands copies are one
+  work).
+- **Unidentified (14):** Anthropic Economic Index; Claude Mythos Preview System Card;
+  Brown and Misko, National Policies; Christiano et al., Eliciting Latent Knowledge;
+  Granger and Newbold, Spurious Regressions (title split around the author lines in an
+  old scan); Hutchins, Cognition in the Wild (no text layer on page 1); Kaczynski,
+  Industrial Society; Krakovna et al., Specification Gaming (a blog post); Li and Wang,
+  Salvation Religions; Maia, Monads and Haskell; McDermott and Austin, American
+  Epicleti; Putnam, The Meaning of 'Meaning' (no text layer); UN Environment Programme,
+  Think Eat Save; Yale, Environmental Performance Index. Most are reports, posts or
+  scans OpenAlex lacks or that carry no text; none has a candidate that passed.
+- **Graph:** 16,471 works, 56,486 people (33,977 with ORCID), 3,078 venues, 162 topics,
+  21,671 citation edges (6,837 from library works' references, 15,043 to library works
+  from citing works, 209 between library works). 62 library works have more than 200
+  citing works in OpenAlex; only their 200 most cited were fetched.
+- **Accuracy:** a spot check of 20 identified papers, OpenAlex title and first author
+  against page 1, found 0 wrong matches. Before tuning, one match was wrong (an NBER
+  paper matched to a record titled "NBER Working Paper Series"); series banners are now
+  skipped as title candidates. Tuning also joined small-capital word pieces (`V ISION`),
+  read OpenAlex's "authors unknown" as no authors, and accepted arXiv-stamped copies whose
+  title changed between versions.
+- **OpenAlex budget:** without an API key, OpenAlex now gives each IP $0.10 a day (1,000
+  credits); the `mailto` parameter no longer raises it. A singleton or autocomplete
+  request is free, a filtered list costs 1 credit, a search 10. Ingest therefore matches
+  titles through autocomplete, and a cold run costs about 330 credits. A free API key
+  ($1 a day) would remove the constraint.
+- **Semantic Scholar:** its `references` and `citations` endpoints return, per edge, the
+  citing sentences (`contexts`), `intents` (background, methodology, result) and
+  `isInfluential`. The contexts could anchor mention passages by searching them in page
+  text, and the intents could seed the role label. Not yet ingested.

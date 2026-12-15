@@ -13,3 +13,16 @@ archived at [tjmisko/lysilogy-legacy](https://github.com/tjmisko/lysilogy-legacy
 - Node.js 22 or newer
 - Poppler's `pdftotext` and `pdfinfo`
 - An Anthropic API key, for model-generated fields
+
+## Ingest
+
+```sh
+export LYSILOGY_CONTACT_EMAIL=you@example.org   # OpenAlex polite pool
+cargo run --release -- ingest   # --library local-articles --data .lysilogy
+cargo run --release -- stats
+```
+
+`ingest` hashes the PDFs and EPUBs under the library, extracts PDF text and word
+positions with Poppler, identifies each paper, and pulls its OpenAlex record, references
+and most-cited citing works into `.lysilogy/graph.db`. OpenAlex responses are cached in
+`.lysilogy/cache/openalex`, so a rerun or a rebuild of the database asks for nothing new.
