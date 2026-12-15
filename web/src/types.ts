@@ -13,9 +13,10 @@ export type EventId = number;
 
 /** OpenAlex work types. */
 export type WorkKind =
-  | "article" | "book" | "book-chapter" | "dataset" | "dissertation" | "editorial" | "erratum" | "grant"
-  | "letter" | "libguides" | "other" | "paratext" | "peer-review" | "preprint" | "reference-entry" | "report"
-  | "retraction" | "review" | "standard" | "supplementary-materials";
+  | "article" | "book" | "book-chapter" | "book-review" | "conference-abstract" | "conference-paper"
+  | "data-paper" | "dataset" | "dissertation" | "editorial" | "erratum" | "grant" | "letter" | "libguides"
+  | "other" | "paratext" | "peer-review" | "preprint" | "reference-entry" | "report" | "retraction"
+  | "review" | "software" | "software-paper" | "standard" | "study-registration" | "supplementary-materials";
 
 /** OpenAlex source types; a preprint server is a repository. */
 export type VenueKind = "journal" | "repository" | "conference" | "ebook platform" | "book series" | "metadata" | "other";
