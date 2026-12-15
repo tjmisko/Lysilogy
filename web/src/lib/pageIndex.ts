@@ -6,6 +6,12 @@ import type { Highlight, PageWords, TextRect } from "../types";
 import type { ReadingIndex, ReadingToken, SourceSelection, TextSpan } from "./readingIndex.ts";
 
 const PAGE_SEPARATOR = "\n\n";
+/**
+ * A word as the server counts them: a run of characters that are not Unicode White_Space,
+ * as Rust's `split_whitespace` splits. JavaScript's `\s` differs (it takes U+FEFF and not
+ * U+0085), and one disagreement would shift every word index after it on the page.
+ */
+const SERVER_WORD = /[^\t-\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/gu;
 
 function rectOf([x_min, y_min, x_max, y_max]: readonly number[]): TextRect {
   return { x_min: x_min ?? 0, y_min: y_min ?? 0, x_max: x_max ?? 0, y_max: y_max ?? 0 };
@@ -35,7 +41,7 @@ export function readingIndexFromPages(pages: readonly PageWords[]): ReadingIndex
     if (index.text.length > 0) index.text += PAGE_SEPARATOR;
     const offset = index.text.length;
     index.text += page.text;
-    const words = Array.from(page.text.matchAll(/\S+/gu));
+    const words = Array.from(page.text.matchAll(SERVER_WORD));
     if (words.length === 0) index.gaps.push({ page: page.number, reason: "no text layer" });
     else if (words.length !== page.boxes.length) index.gaps.push({ page: page.number, reason: "word positions unavailable" });
     else {
@@ -50,7 +56,7 @@ export function readingIndexFromPages(pages: readonly PageWords[]): ReadingIndex
     index.pages.push({ number: page.number, width: page.width, height: page.height, start: offset, end: index.text.length,
       provenance: words.length === 0 ? "unavailable" : "native", confidence: null });
     index.objects.word.push(...ranges(page.text, offset, /[\p{L}\p{M}\p{N}_]+|[^\s\p{L}\p{M}\p{N}_]+/gu));
-    index.objects.WORD.push(...ranges(page.text, offset, /\S+/gu));
+    index.objects.WORD.push(...ranges(page.text, offset, SERVER_WORD));
     for (const block of ranges(page.text, offset, /\S(?:[^\n]|\n(?!\s*\n))*/gu)) {
       index.objects.paragraph.push({ ...block, kind: "body" });
       const text = index.text.slice(block.start, block.end);

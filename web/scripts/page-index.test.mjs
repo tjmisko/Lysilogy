@@ -32,6 +32,14 @@ test('should split blocks into paragraphs and sentences when a blank line separa
   assert.deepEqual(sentences, ['One sentence here.', 'Second one.', 'New block', 'Page two words']);
 });
 
+test('should split words as the server does when the text holds NEL or a byte order mark', () => {
+  // Rust's split_whitespace splits at U+0085 and keeps U+FEFF inside a word; JavaScript's \\s does the opposite.
+  const odd = { ...page(1, 0, 'a\u0085b\uFEFFc d'), boxes: [[0, 0, 1, 1], [2, 0, 3, 1], [4, 0, 5, 1]] };
+  const index = readingIndexFromPages([odd]);
+  assert.deepEqual(index.gaps, []);
+  assert.deepEqual(index.tokens.map((token) => [token.text, token.word]), [['a', 0], ['b\uFEFFc', 1], ['d', 2]]);
+});
+
 test('should record a gap and keep the text when word boxes disagree with the text', () => {
   const broken = { ...page(1, 0, 'three words here'), boxes: [[0, 0, 1, 1]] };
   const index = readingIndexFromPages([broken]);
