@@ -1,0 +1,77 @@
+/* The citation graph: the open paper's neighbourhood on a year axis, with a panel for the selected work. */
+
+.citation-graph {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: calc(100vh - var(--topbar-height));
+  min-height: 420px;
+  padding: 0 clamp(14px, 2vw, 28px) 14px;
+}
+
+.citation-graph-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding: 14px 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.citation-graph-head h2 { margin: 5px 0 0; font: 500 22px/1.2 Georgia, "Times New Roman", serif; }
+.citation-graph-counts { margin: 6px 0 0; color: var(--ink-faint); font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.citation-graph-truncated { color: var(--context); }
+
+.citation-graph-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.citation-graph-controls > div { display: flex; gap: 4px; }
+.citation-graph-controls button,
+.citation-graph-actions button {
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.citation-graph-controls button[aria-pressed="true"] { border-color: var(--signal); color: var(--signal); }
+.citation-graph-controls kbd, .citation-graph-actions kbd { margin-left: 4px; font-size: 10px; }
+
+.citation-graph-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; min-height: 0; padding-top: 12px; }
+.citation-graph-canvas { position: relative; min-height: 0; border: 1px solid var(--line); background: #090a0a; }
+.citation-graph-canvas svg { display: block; width: 100%; height: 100%; }
+
+.citation-graph-axis line { stroke: var(--line); stroke-width: 1; }
+.citation-graph-axis text { fill: var(--ink-faint); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; text-anchor: middle; }
+
+.citation-graph-edges line { stroke: #ffffff14; stroke-width: 0.7; }
+.citation-graph-edges line.is-active { stroke: color-mix(in srgb, var(--signal) 70%, transparent); stroke-width: 1.2; }
+
+.citation-graph-nodes circle { fill: var(--reference); fill-opacity: 0.75; stroke: #0009; stroke-width: 0.8; cursor: pointer; }
+.citation-graph-nodes circle[data-role="reference"] { fill: var(--interpretation); }
+.citation-graph-nodes circle[data-role="citing"] { fill: var(--evidence); }
+.citation-graph-nodes circle[data-role="both"] { fill: var(--question); }
+.citation-graph-nodes circle[data-role="distant"] { fill: var(--reference); fill-opacity: 0.45; }
+.citation-graph-nodes circle[data-role="center"] { fill: var(--signal); fill-opacity: 1; }
+.citation-graph-nodes circle.is-local { stroke: var(--context); stroke-width: 2; }
+.citation-graph-nodes circle.is-active { stroke: var(--ink); stroke-width: 2.5; fill-opacity: 1; }
+
+.citation-graph-labels text { fill: var(--ink-soft); font: 10px Georgia, "Times New Roman", serif; paint-order: stroke; stroke: #090a0a; stroke-width: 3px; }
+.citation-graph-labels text.is-center { fill: var(--signal); font-size: 12px; }
+.citation-graph-labels text.is-active { fill: var(--ink); font-size: 12px; }
+
+.citation-graph-panel { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: auto; padding: 14px; border: 1px solid var(--line); background: var(--panel); }
+.citation-graph-panel h3 { margin: 0; font: 500 18px/1.3 Georgia, "Times New Roman", serif; }
+.citation-graph-byline { margin: 0; color: var(--ink-soft); font-size: 12px; line-height: 1.45; }
+.citation-graph-panel dl { display: grid; gap: 4px; margin: 0; }
+.citation-graph-panel dl > div { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; }
+.citation-graph-panel dt { color: var(--ink-faint); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; text-transform: uppercase; }
+.citation-graph-panel dd { margin: 0; color: var(--ink-soft); font-size: 12px; }
+.citation-graph-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.citation-graph-keys { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); color: var(--ink-faint); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+@media (max-width: 860px) {
+  .citation-graph { height: auto; }
+  .citation-graph-body { grid-template-columns: minmax(0, 1fr); }
+  .citation-graph-canvas { height: 60vh; }
+}
+.citation-graph-labels text.is-local { fill: var(--context); }

@@ -4,7 +4,7 @@ import type { TextRect } from "../types";
 export type SourceMark = TextSpan & {
   page: number;
   rect: TextRect;
-  kind: "match" | "current" | "visual" | "cursor" | "block-cursor" | "block-visual" | "line-number";
+  kind: "highlight" | "match" | "current" | "visual" | "cursor" | "block-cursor" | "block-visual" | "line-number";
   label?: string;
   active?: boolean;
   gutterX?: number;

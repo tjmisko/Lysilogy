@@ -1,0 +1,40 @@
+/* The Abstract view's record, topics, citation lists and empty model fields. */
+
+.work-record {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px 30px;
+  margin-top: 12px;
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.work-record dl { display: flex; flex-wrap: wrap; gap: 10px 28px; margin: 0; }
+.work-record dt { color: var(--ink-faint); font: 700 9px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.12em; text-transform: uppercase; }
+.work-record dd { margin: 4px 0 0; color: var(--ink); font: 15px/1.35 Georgia, "Times New Roman", serif; }
+.work-record dd small { color: var(--ink-faint); font-size: 12px; }
+.work-record a { color: var(--interpretation); }
+
+.reading-status { display: flex; gap: 4px; }
+.reading-status button { padding: 4px 9px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: var(--ink-soft); font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.reading-status button[aria-pressed="true"] { border-color: var(--signal); color: var(--signal); }
+
+.work-topics { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; padding: 0; list-style: none; }
+.work-topics li { padding: 3px 9px; border: 1px solid var(--line-bright); border-radius: 999px; color: var(--ink-soft); font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+.model-fields-absent { margin: 0; padding: 10px 14px; border-left: 2px solid var(--line-bright); color: var(--ink-faint); font: 13px/1.5 Georgia, "Times New Roman", serif; font-style: italic; }
+
+.reading-context-card h2 small { margin-left: 6px; color: var(--ink-faint); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.citation-list { display: grid; gap: 9px; margin: 14px 0 0; padding: 0; list-style: none; }
+.citation-list li { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 10px; }
+.citation-year { color: var(--ink-faint); font: 11px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.citation-body strong, .citation-open { display: block; color: var(--ink); font: 500 15px/1.35 Georgia, "Times New Roman", serif; text-align: left; }
+.citation-open { padding: 0; background: transparent; color: var(--signal); }
+.citation-open:hover { text-decoration: underline; text-underline-offset: 3px; }
+.citation-body small { display: block; margin-top: 2px; color: var(--ink-faint); font-size: 12px; }
+.citation-more { margin-top: 12px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: var(--interpretation); font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+.copy-facts { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 18px 0 0; color: var(--ink-faint); font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.copy-facts-error { color: var(--danger); }

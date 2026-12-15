@@ -5,10 +5,9 @@ import {
   buildRows, clockTime, describeEvent, formatDwell, KIND_GROUPS, kindsForGroups, mergeSessions, rowTarget,
   selectableKeys, sessionSummary, stepDay, toggleGroup, type HistoryRow,
 } from "../lib/historyView";
-import { moveSelection, stepSequence, SEQUENCE_TIMEOUT_MS } from "../lib/listKeys";
-import type { PickerTarget } from "../lib/listEvents";
-import type { HistorySession, InspectedWork, LibraryResponse, ReadingPosition } from "../types";
-import "./ListsPage.css";
+import { paperOfCopy, paperOfWork, type LibraryPaper } from "../lib/library";
+import { moveSelection, stepSequence, SEQUENCE_TIMEOUT_MS } from "../lib/sequenceKeys";
+import type { CopyId, HistorySession, InspectedWork } from "../types";
 import "./HistoryPage.css";
 
 const PAGE_ROWS = 10;
@@ -17,12 +16,9 @@ const FILTER_DEBOUNCE_MS = 250;
 
 export type HistoryPageProps = {
   /** Titles for the papers the history names. */
-  papers: LibraryResponse["papers"];
-  /** Open a paper from the history, at its saved position when it has one. */
-  onOpenPaper: (paperId: string, position: ReadingPosition | null) => void;
-  onOpenList: (listId: string) => void;
-  /** Open the list picker for a paper or Work (`Y`). */
-  onAddToList: (target: PickerTarget) => void;
+  papers: LibraryPaper[];
+  /** Open a copy from the history, at its reading position when it has one. */
+  onOpenCopy: (copy: CopyId, page: number | null) => void;
   onNotice: (text: string) => void;
   onError: (text: string) => void;
   keyboardEnabled: boolean;
@@ -33,6 +29,12 @@ function isEditable(target: EventTarget | null): boolean {
     || target instanceof HTMLSelectElement || (target instanceof HTMLElement && target.isContentEditable);
 }
 
+/** Where the next, older page of the timeline starts, or null at its end. */
+function cursorOf(timeline: { next_before: string | null; next_before_event: number | null }): { before: string; before_event: number } | null {
+  return timeline.next_before === null || timeline.next_before_event === null
+    ? null : { before: timeline.next_before, before_event: timeline.next_before_event };
+}
+
 function timeRange(session: HistorySession): string {
   const start = clockTime(session.started_at);
   const end = clockTime(session.ended_at);
@@ -40,9 +42,9 @@ function timeRange(session: HistorySession): string {
 }
 
 /** `#history`: sessions by day, newest first, with the events of each one a key away. */
-export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNotice, onError, keyboardEnabled }: HistoryPageProps) {
+export function HistoryPage({ papers, onOpenCopy, onNotice, onError, keyboardEnabled }: HistoryPageProps) {
   const [sessions, setSessions] = useState<HistorySession[] | null>(null);
-  const [nextBefore, setNextBefore] = useState<string | null>(null);
+  const [nextBefore, setNextBefore] = useState<{ before: string; before_event: number } | null>(null);
   const [groups, setGroups] = useState<ReadonlySet<string>>(new Set());
   const [query, setQuery] = useState("");
   const [queryInput, setQueryInput] = useState("");
@@ -57,8 +59,7 @@ export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNo
   const loadingMore = useRef(false);
   const filterRef = useRef<HTMLInputElement>(null);
 
-  const titles = useMemo(() => new Map(papers.map((paper) => [paper.id, paper.metadata.title])), [papers]);
-  const titleOf = useCallback((paperId: string): string | null => titles.get(paperId) ?? null, [titles]);
+  const titleOf = useCallback((copy: CopyId): string | null => paperOfCopy(papers, copy)?.title ?? null, [papers]);
   const kinds = useMemo(() => kindsForGroups(groups), [groups]);
   const kindsKey = kinds.join(",");
 
@@ -72,7 +73,7 @@ export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNo
     void api.history({ kinds, ...(query === "" ? {} : { q: query }), limit: PAGE_SESSIONS }, controller.signal).then((timeline) => {
       if (controller.signal.aborted) return;
       setSessions(mergeSessions([], timeline.sessions));
-      setNextBefore(timeline.next_before);
+      setNextBefore(cursorOf(timeline));
     }).catch((reason: unknown) => {
       if (controller.signal.aborted) return;
       setSessions((current) => current ?? []);
@@ -87,7 +88,7 @@ export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNo
     if (!showInspected) return;
     const controller = new AbortController();
     void api.historyInspected(controller.signal).then((found) => {
-      if (!controller.signal.aborted) setInspected(found.works);
+      if (!controller.signal.aborted) setInspected(found);
     }).catch((reason: unknown) => {
       if (controller.signal.aborted) return;
       setInspected((current) => current ?? []);
@@ -101,7 +102,7 @@ export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNo
   const current = selectedKey !== null && keys.includes(selectedKey) ? selectedKey : (keys[0] ?? null);
   const selectedRow = rows.find((row) => row.key === current) ?? null;
 
-  const inspectedIds = useMemo(() => (inspected ?? []).map((work) => work.work_id), [inspected]);
+  const inspectedIds = useMemo(() => (inspected ?? []).map((work) => String(work.work)), [inspected]);
   const inspectedCurrent = inspectedKey !== null && inspectedIds.includes(inspectedKey) ? inspectedKey : (inspectedIds[0] ?? null);
 
   useEffect(() => {
@@ -125,9 +126,9 @@ export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNo
   const loadMore = useCallback((): void => {
     if (nextBefore === null || loadingMore.current) return;
     loadingMore.current = true;
-    void api.history({ before: nextBefore, kinds, ...(query === "" ? {} : { q: query }), limit: PAGE_SESSIONS }).then((timeline) => {
+    void api.history({ ...nextBefore, kinds, ...(query === "" ? {} : { q: query }), limit: PAGE_SESSIONS }).then((timeline) => {
       setSessions((shown) => mergeSessions(shown ?? [], timeline.sessions));
-      setNextBefore(timeline.next_before);
+      setNextBefore(cursorOf(timeline));
     }).catch((reason: unknown) => {
       onError(reason instanceof Error ? reason.message : "Could not load older history.");
     }).finally(() => {
@@ -137,7 +138,7 @@ export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNo
 
   const setExpansion = useCallback((row: HistoryRow, open: boolean): void => {
     if (row.type === "day") return;
-    const id = row.session.session_id;
+    const id = row.session.session;
     setExpanded((now) => {
       const next = new Set(now);
       if (open) next.add(id);
@@ -149,34 +150,30 @@ export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNo
 
   const reopen = useCallback(async (row: HistoryRow): Promise<void> => {
     const target = rowTarget(row);
-    if (target.paperId !== undefined) {
-      let position: ReadingPosition | null = null;
+    const copy = target.copy ?? (target.work === undefined ? undefined : paperOfWork(papers, target.work)?.copy.id);
+    if (copy !== undefined) {
+      let page: number | null = null;
       try {
-        position = (await api.paperHistory(target.paperId)).position;
+        page = (await api.position(copy))?.page ?? null;
       } catch {
-        // Without a saved position the paper still opens, at its start.
+        // Without a reading position the paper still opens, at its start.
       }
-      onOpenPaper(target.paperId, position);
-      return;
-    }
-    if (target.listId !== undefined) {
-      onOpenList(target.listId);
+      onOpenCopy(copy, page);
       return;
     }
     if (row.type === "session") {
       setExpansion(row, !row.expanded);
       return;
     }
-    onNotice("This event has no paper or list to open. Press Y to add its work to a list.");
-  }, [onNotice, onOpenList, onOpenPaper, setExpansion]);
+    onNotice("This event names no paper in the library.");
+  }, [onNotice, onOpenCopy, papers, setExpansion]);
 
-  const addToList = useCallback((target: { paperId?: string; workId?: string }, title?: string): void => {
-    if (target.paperId === undefined && target.workId === undefined) {
-      onNotice("Nothing here can be added to a list.");
-      return;
-    }
-    onAddToList({ ...target, ...(title === undefined ? {} : { title }) });
-  }, [onAddToList, onNotice]);
+  const openInspected = useCallback((key: string | null): void => {
+    const work = (inspected ?? []).find((item) => String(item.work) === key);
+    const paper = work === undefined ? undefined : paperOfWork(papers, work.work);
+    if (paper === undefined) onNotice("This work has no file in the library.");
+    else onOpenCopy(paper.copy.id, null);
+  }, [inspected, onNotice, onOpenCopy, papers]);
 
   useEffect(() => {
     if (!keyboardEnabled || typing) return;
@@ -219,10 +216,10 @@ export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNo
         if (step.action === "fold-open") setExpansion(selectedRow, true);
         else if (step.action === "fold-close") setExpansion(selectedRow, false);
         else if (step.action === "fold-toggle" && selectedRow.type !== "day") setExpansion(selectedRow, selectedRow.type === "session" ? !selectedRow.expanded : false);
-        else if (step.action === "fold-open-all") setExpanded(new Set((sessions ?? []).map((session) => session.session_id)));
+        else if (step.action === "fold-open-all") setExpanded(new Set((sessions ?? []).map((session) => session.session)));
         else if (step.action === "fold-close-all") {
           setExpanded(new Set());
-          if (selectedRow.type === "event") setSelectedKey(`session:${selectedRow.session.session_id}`);
+          if (selectedRow.type === "event") setSelectedKey(`session:${selectedRow.session.session}`);
         }
         return;
       }
@@ -235,19 +232,10 @@ export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNo
       } else if (key === "I") {
         event.preventDefault();
         setShowInspected((on) => !on);
-      } else if (key === "Y") {
-        event.preventDefault();
-        if (showInspected) {
-          const work = (inspected ?? []).find((item) => item.work_id === inspectedCurrent);
-          addToList(work === undefined ? {} : { workId: work.work_id }, work?.title ?? undefined);
-          return;
-        }
-        if (selectedRow === null) return;
-        const target = rowTarget(selectedRow);
-        addToList({ ...(target.paperId === undefined ? {} : { paperId: target.paperId }), ...(target.workId === undefined ? {} : { workId: target.workId }) },
-          target.paperId === undefined ? undefined : titleOf(target.paperId) ?? undefined);
       } else if (showInspected) {
-        return;
+        if (key !== "Enter" && key !== "o") return;
+        event.preventDefault();
+        openInspected(inspectedCurrent);
       } else if (key === "[" || key === "]") {
         event.preventDefault();
         setSelectedKey(stepDay(rows, current, key === "]" ? 1 : -1));
@@ -265,15 +253,15 @@ export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNo
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [addToList, clearPending, current, groups.size, inspected, inspectedCurrent, inspectedIds, keyboardEnabled, keys, loadMore,
-    query, queryInput, reopen, rows, selectedRow, sessions, setExpansion, showInspected, titleOf, typing]);
+  }, [clearPending, current, groups.size, inspectedCurrent, inspectedIds, keyboardEnabled, keys, loadMore,
+    openInspected, query, queryInput, reopen, rows, selectedRow, sessions, setExpansion, showInspected, typing]);
 
   const sessionCount = sessions?.length ?? 0;
   const empty = sessions !== null && rows.length === 0;
   const filtered = groups.size > 0 || query !== "";
 
   return <section className="history-page" aria-label="Reading history" data-keyboard={keyboardEnabled}>
-    <header className="lists-head history-head">
+    <header className="history-head">
       <h1>Reading history</h1>
       <div className="history-kinds" role="group" aria-label="Event kinds">
         {KIND_GROUPS.map((group) => <button
@@ -283,9 +271,9 @@ export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNo
           aria-pressed={groups.has(group.key)}
           onClick={() => setGroups((now) => toggleGroup(now, group.key))}
         ><kbd>{group.key}</kbd> {group.label}</button>)}
-        <button type="button" tabIndex={-1} aria-pressed={showInspected} onClick={() => setShowInspected((on) => !on)}><kbd>I</kbd> inspected, never opened</button>
+        <button type="button" tabIndex={-1} aria-pressed={showInspected} onClick={() => setShowInspected((on) => !on)}><kbd>I</kbd> inspected in the graph</button>
       </div>
-      <label className="home-search lists-filter">
+      <label className="home-search history-filter">
         <span aria-hidden="true">⌕</span>
         <input
           ref={filterRef}
@@ -309,33 +297,34 @@ export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNo
       </label>
       <p className="home-counts" role="status">
         {showInspected
-          ? <><strong>{inspected?.length ?? 0}</strong> inspected, never opened</>
+          ? <><strong>{inspected?.length ?? 0}</strong> inspected</>
           : <><strong>{sessionCount}</strong> {sessionCount === 1 ? "session" : "sessions"}{nextBefore !== null && " so far"}{filtered && " (filtered)"}</>}
       </p>
     </header>
 
     {showInspected && <div className="history-inspected">
-      {inspected === null && <div className="lists-empty"><p>Loading inspected works…</p></div>}
-      {inspected !== null && inspected.length === 0 && <div className="lists-empty">
-        <h2>Nothing inspected without opening.</h2>
-        <p>Works you look at in the graph for two seconds or more, and never open, collect here.</p>
+      {inspected === null && <div className="history-empty"><p>Loading inspected works…</p></div>}
+      {inspected !== null && inspected.length === 0 && <div className="history-empty">
+        <h2>Nothing inspected yet.</h2>
+        <p>Works you look at in the graph for two seconds or more collect here.</p>
       </div>}
       {inspected !== null && inspected.length > 0 && <ol className="history-rows" aria-label="Inspected works">
         {inspected.map((work) => <li
-          key={work.work_id}
-          className={`history-row history-inspected-row ${work.work_id === inspectedCurrent ? "is-selected" : ""}`}
-          data-row-key={work.work_id}
-          onClick={() => setInspectedKey(work.work_id)}
+          key={work.work}
+          className={`history-row history-inspected-row ${String(work.work) === inspectedCurrent ? "is-selected" : ""}`}
+          data-row-key={work.work}
+          onClick={() => setInspectedKey(String(work.work))}
+          onDoubleClick={() => openInspected(String(work.work))}
         >
           <span className="history-time">{clockTime(work.last_inspected)}</span>
-          <span className="history-title">{work.title ?? work.work_id}</span>
-          <span className="history-meta">{work.inspects} {work.inspects === 1 ? "look" : "looks"}</span>
+          <span className="history-title">{work.title}</span>
+          <span className="history-meta">{work.inspections} {work.inspections === 1 ? "look" : "looks"}</span>
         </li>)}
       </ol>}
     </div>}
 
-    {!showInspected && sessions === null && <div className="lists-empty"><p>Loading history…</p></div>}
-    {!showInspected && empty && <div className="lists-empty">
+    {!showInspected && sessions === null && <div className="history-empty"><p>Loading history…</p></div>}
+    {!showInspected && empty && <div className="history-empty">
       <h2>{filtered ? "No history matches these filters." : "No reading history yet."}</h2>
       <p>{filtered
         ? <>Press <kbd>Esc</kbd> to clear them.</>
@@ -370,7 +359,7 @@ export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNo
           onClick={() => setSelectedKey(row.key)}
           onDoubleClick={() => void reopen(row)}
         >
-          <span className="history-time">{clockTime(row.event.occurred_at)}</span>
+          <span className="history-time">{clockTime(row.event.at)}</span>
           <span className="history-title">{describeEvent(row.event, titleOf)}</span>
           {row.event.dwell_ms !== null && row.event.kind !== "paper_left" && row.event.kind !== "section_focused"
             && row.event.kind !== "figure_viewed" && row.event.kind !== "work_inspected"
@@ -382,12 +371,11 @@ export function HistoryPage({ papers, onOpenPaper, onOpenList, onAddToList, onNo
       <button type="button" tabIndex={-1} onClick={loadMore}>Load older sessions</button>
     </p>}
 
-    <footer className="lists-keys" aria-label="Keys">
+    <footer className="history-keys" aria-label="Keys">
       <span><kbd>j/k</kbd> move</span>
       <span><kbd>[</kbd><kbd>]</kbd> day</span>
       <span><kbd>↵</kbd> reopen at position</span>
       <span><kbd>zo</kbd><kbd>zc</kbd> events</span>
-      <span><kbd>Y</kbd> add to list</span>
       <span><kbd>/</kbd> filter</span>
       <span><kbd>1</kbd>–<kbd>5</kbd> kinds</span>
       <span><kbd>I</kbd> inspected</span>

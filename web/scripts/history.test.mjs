@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  ACTIVE_IDLE_MS, BATCH_MAX, Debouncer, DwellTracker, HistoryQueue, PaperVisit, QUEUE_CAP, STORAGE_KEY, isInspection, newHistorySessionId,
+  ACTIVE_IDLE_MS, BATCH_MAX, DwellTracker, HistoryQueue, PaperVisit, QUEUE_CAP, STORAGE_KEY, isInspection, newHistorySessionId,
 } from '../src/lib/history.ts';
 
 function memoryStorage(initial = {}) {
@@ -39,18 +39,18 @@ function environment(over = {}) {
   return env;
 }
 
-const draft = (n = 0) => ({ kind: 'search_run', detail: { n } });
+const draft = (n = 0) => ({ kind: 'search_run', payload: { n } });
 
 test('should stamp session, time and increasing sequence numbers when recording', () => {
   const env = environment();
   const queue = new HistoryQueue(env);
   const a = queue.record(draft(0));
   env.clock.t += 5000;
-  const b = queue.record({ kind: 'paper_left', paper_id: 'p', dwell_ms: 1234.6 });
-  assert.equal(a.session_id, 'session-1');
+  const b = queue.record({ kind: 'paper_left', copy: 2, dwell_ms: 1234.6 });
+  assert.equal(a.session, 'session-1');
   assert.deepEqual([a.client_seq, b.client_seq], [0, 1]);
-  assert.equal(a.occurred_at, '2026-10-25T12:00:00.000Z');
-  assert.equal(b.occurred_at, '2026-10-25T12:00:05.000Z');
+  assert.equal(a.at, '2026-10-25T12:00:00.000Z');
+  assert.equal(b.at, '2026-10-25T12:00:05.000Z');
   assert.equal(b.dwell_ms, 1235);
 });
 
@@ -141,15 +141,15 @@ test('should persist the queue and resume it under a new session when the page r
   const first = new HistoryQueue(env);
   first.record(draft(0));
   const reloaded = new HistoryQueue({ ...env, newSessionId: () => 'session-9' });
-  assert.deepEqual(reloaded.snapshot().map((e) => [e.session_id, e.client_seq]), [['session-1', 0]]);
+  assert.deepEqual(reloaded.snapshot().map((e) => [e.session, e.client_seq]), [['session-1', 0]]);
   const fresh = reloaded.record(draft(1));
-  assert.deepEqual([fresh.session_id, fresh.client_seq], ['session-9', 0]);
+  assert.deepEqual([fresh.session, fresh.client_seq], ['session-9', 0]);
   await reloaded.flush();
   assert.equal(env.sent[0].length, 2);
 });
 
 test('should drop repeated session and sequence pairs when loading storage', () => {
-  const stored = { kind: 'search_run', occurred_at: 'x', session_id: 's', client_seq: 3 };
+  const stored = { kind: 'search_run', at: 'x', session: 's', client_seq: 3 };
   const env = environment({ storage: memoryStorage({ [STORAGE_KEY]: JSON.stringify([stored, stored, { ...stored, client_seq: 4 }]) }) });
   assert.deepEqual(new HistoryQueue(env).snapshot().map((e) => e.client_seq), [3, 4]);
 });
@@ -261,7 +261,7 @@ test('should reset the count when a tracker starts again', () => {
 test('should record opened, page_reached once per page and left with active dwell for a visit', () => {
   const env = environment();
   const queue = new HistoryQueue(env);
-  const visit = new PaperVisit(queue, env, { paper_id: 'paper1', work_id: 'w1' });
+  const visit = new PaperVisit(queue, env, { copy: 1, work: 11 });
   env.clock.t += 10_000;
   assert.equal(visit.pageReached(1), true);
   assert.equal(visit.pageReached(1), false);
@@ -275,48 +275,24 @@ test('should record opened, page_reached once per page and left with active dwel
   assert.equal(visit.pageReached(3), false);
   const events = queue.snapshot();
   assert.deepEqual(events.map((e) => e.kind), ['paper_opened', 'page_reached', 'page_reached', 'paper_left']);
-  assert.deepEqual(events[1].detail, { page: 1 });
+  assert.equal(events[1].page, 1);
   assert.equal(events[3].dwell_ms, 30_000 + ACTIVE_IDLE_MS);
-  assert.ok(events.every((e) => e.paper_id === 'paper1' && e.work_id === 'w1'));
+  assert.ok(events.every((e) => e.copy === 1 && e.work === 11));
 });
 
 test('should count a page visit once per visit but again in the next visit', () => {
   const env = environment();
   const queue = new HistoryQueue(env);
-  const first = new PaperVisit(queue, env, { paper_id: 'p' });
+  const first = new PaperVisit(queue, env, { copy: 2 });
   first.pageReached(4);
   first.end();
-  const second = new PaperVisit(queue, env, { paper_id: 'p' });
+  const second = new PaperVisit(queue, env, { copy: 2 });
   assert.equal(second.pageReached(4), true);
 });
 
 test('should treat an inspection as real only after two seconds', () => {
   assert.equal(isInspection(1999), false);
   assert.equal(isInspection(2000), true);
-});
-
-test('should save only the latest value after the delay when debouncing', () => {
-  const saved = [];
-  const timers = {
-    next: 1, pending: new Map(),
-    setTimeout(callback, ms) { const id = this.next++; this.pending.set(id, { callback, ms }); return id; },
-    clearTimeout(id) { this.pending.delete(id); },
-  };
-  const debouncer = new Debouncer((value) => saved.push(value), timers);
-  debouncer.push('a');
-  debouncer.push('b');
-  assert.equal(timers.pending.size, 1);
-  assert.equal([...timers.pending.values()][0].ms, 2000);
-  [...timers.pending.values()][0].callback();
-  assert.deepEqual(saved, ['b']);
-  debouncer.push('c');
-  debouncer.flushNow();
-  debouncer.flushNow();
-  assert.deepEqual(saved, ['b', 'c']);
-  debouncer.push('d');
-  debouncer.cancel();
-  assert.equal(timers.pending.size, 0);
-  assert.deepEqual(saved, ['b', 'c']);
 });
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;

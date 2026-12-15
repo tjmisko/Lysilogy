@@ -1,7 +1,6 @@
 import type { PaperLink } from "./paperLinks";
 import { tokensInSpan, type ReadingIndex } from "./readingIndex.ts";
 import { resolveSourceMarks, type SourceMark } from "./sourceGeometry.ts";
-import type { SectionCrop } from "./sectionCrop";
 import type { TextRect } from "../types";
 
 export type HintBox = { left: number; top: number; right: number; bottom: number };
@@ -19,8 +18,8 @@ export function projectRect(root: HTMLElement, page: number, rect: TextRect): Hi
     top: box.top + rect.y_min * box.height / height, bottom: box.top + rect.y_max * box.height / height };
 }
 
-/** Visibility follows both the viewport and the reader's exact section/visual crops. */
-export function positionLinks(root: HTMLElement, links: PaperLink[], index: ReadingIndex | null, crops: Map<number, SectionCrop | null>): PositionedLink[] {
+/** Visibility follows the viewport and the page window the reader shows. */
+export function positionLinks(root: HTMLElement, links: PaperLink[], index: ReadingIndex | null): PositionedLink[] {
   const viewport = root.querySelector(".pdf-viewport")?.getBoundingClientRect();
   if (viewport === undefined) return [];
   const resolved = new Map<number, TextRect[]>();
@@ -43,9 +42,7 @@ export function positionLinks(root: HTMLElement, links: PaperLink[], index: Read
     if (window === undefined) return [];
     const clip = { left: Math.max(0, viewport.left, window.left), top: Math.max(0, viewport.top, window.top),
       right: Math.min(globalThis.innerWidth, viewport.right, window.right), bottom: Math.min(globalThis.innerHeight, viewport.bottom, window.bottom) };
-    const crop = crops.get(link.page);
     for (const rect of resolved.get(at) ?? link.rects) {
-      if (crop != null && !crop.regions.some((region) => rect.x_min >= region.x_min - 1 && rect.x_max <= region.x_max + 1 && rect.y_min >= region.y_min - 1 && rect.y_max <= region.y_max + 1)) continue;
       const box = projectRect(root, link.page, rect);
       if (box !== null && overlaps(box, clip)) return [{ link, box: { left: Math.max(box.left, clip.left), top: Math.max(box.top, clip.top), right: Math.min(box.right, clip.right), bottom: Math.min(box.bottom, clip.bottom) } }];
     }

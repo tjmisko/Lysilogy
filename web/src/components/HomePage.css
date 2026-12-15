@@ -51,24 +51,6 @@
 .home-sort { display: flex; align-items: center; gap: 8px; color: var(--ink-faint); font-size: 11px; }
 .home-sort select { padding: 6px; border: 0; background: var(--bg); color: var(--ink-soft); font-size: 11px; }
 
-.add-menu { position: relative; }
-.add-menu-trigger { min-height: 32px; padding: 0 12px; border: 1px solid var(--line-bright); border-radius: 5px; background: var(--panel); color: var(--signal); font-size: 11px; }
-.add-menu-trigger:hover, .add-menu-trigger[aria-expanded="true"] { background: var(--panel-bright); }
-.add-menu-popover { position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; display: flex; flex-direction: column; min-width: 220px; padding: 4px; border: 1px solid var(--line-bright); border-radius: 5px; background: var(--bg-raised); box-shadow: 0 10px 28px #0006; }
-.add-menu-popover > button { padding: 9px 10px; border-radius: 3px; background: transparent; color: var(--ink-soft); font-size: 11px; text-align: left; }
-.add-menu-popover > button:hover:not(:disabled), .add-menu-popover > button:focus-visible { background: var(--panel-bright); color: var(--ink); }
-.add-menu-folders { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
-.add-menu-heading { padding: 2px 10px; color: var(--ink-faint); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; }
-.add-menu-folder-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 4px 3px 10px; color: var(--ink-soft); font-size: 11px; }
-.add-menu-folder-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.add-menu-folder-row small { margin-left: 8px; color: var(--ink-faint); }
-.add-menu-folder-row.is-missing { color: var(--danger); }
-.add-menu-folder-row > button { padding: 2px 7px; border-radius: 3px; background: transparent; color: var(--ink-faint); font-size: 13px; }
-.add-menu-folder-row > button:hover:not(:disabled) { background: var(--panel-bright); color: var(--danger); }
-.add-menu-folder { display: flex; gap: 6px; padding: 4px; }
-.add-menu-folder input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--bg); color: var(--ink); font-size: 11px; }
-.add-menu-folder button { padding: 6px 10px; border: 1px solid var(--line-bright); border-radius: 3px; background: var(--panel); color: var(--signal); font-size: 11px; }
-
 .paper-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); align-items: stretch; gap: 18px; margin: 14px 0 0; padding: 0; list-style: none; }
 .paper-grid > li { display: flex; min-width: 0; }
 .paper-card {
@@ -155,16 +137,7 @@
 .paper-card-description { display: block; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 .paper-card-description-label { display: block; margin-bottom: 8px; color: var(--paper-accent); font: 10px ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase; }
 .paper-card-description > span:last-child { display: block; color: var(--ink-soft); font: 14px/1.75 Georgia, serif; white-space: pre-line; overflow-wrap: anywhere; }
-.import-pdf-dialog { width: min(480px, calc(100% - 32px)); padding: 28px; border: 1px solid var(--line-bright); border-radius: 10px; background: var(--bg-raised); color: var(--ink); box-shadow: 0 24px 80px #0008; }
-.import-pdf-dialog::backdrop { background: #0009; backdrop-filter: blur(5px); }
-.import-pdf-dialog h2 { margin: 8px 0 24px; font: 28px Georgia, serif; }
-.import-pdf-dialog label { display: block; margin-bottom: 8px; font-size: 12px; color: var(--ink-soft); }
-.import-pdf-dialog input { width: 100%; padding: 12px; border: 1px solid var(--line-bright); border-radius: 4px; background: var(--bg); color: var(--ink); }
-.import-pdf-dialog p { color: var(--ink-faint); font-size: 12px; line-height: 1.6; }
-.import-pdf-dialog [role="alert"] { color: var(--danger); }
-.import-pdf-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
-.import-pdf-actions button { padding: 9px 14px; border: 1px solid var(--line-bright); border-radius: 4px; background: var(--panel); color: var(--ink-soft); }
-.import-pdf-actions button[type="submit"] { color: var(--signal); }
+
 @media (max-width: 700px) {
   .paper-grid[data-layout="two-column"] { grid-template-columns: minmax(0, 1fr); }
   .home-view-bar > p { display: none; }

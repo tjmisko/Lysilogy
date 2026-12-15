@@ -1,11 +1,8 @@
 import { flushSync } from "react-dom";
 import { PdfSourceLineNumbers, PdfSourceMarks } from "./PdfSourceMarks";
 import { usePdfLinkHints } from "./PdfLinkHints";
-import { OBJECT_GRADING_KEY, usePdfObjectGrading } from "./PdfObjectGrading";
-import { usePdfObjectRegions } from "./PdfObjectRegions";
-import { usePdfSourceTools, type SourceFocus, type SourceMark } from "./PdfSourceTools";
-import { sectionPageCrop, type SectionCrop } from "../lib/sectionCrop";
-import { cropTextLayer } from "../lib/cropTextLayer";
+import { usePdfSourceTools, type SourceMark } from "./PdfSourceTools";
+import { overlappingHighlights, wordsInRects, type WordRange } from "../lib/pageIndex";
 import { visiblePdfPage } from "../lib/pdfViewport";
 import { pdfVisualBounds } from "../lib/pdfVisualBounds";
 import { handleNotesPaneKey } from "../lib/notesPaneKeys";
@@ -18,7 +15,7 @@ import {
   type TextLayerImages,
 } from "pdfjs-dist";
 import { usePdfDocument } from "../hooks/usePdfDocument";
-import type { LayoutPage, PaperSection } from "../types";
+import type { CopyId, Highlight, TextRect } from "../types";
 import { TextLayerBuilder } from "pdfjs-dist/web/pdf_viewer.mjs";
 
 export type PdfSelectionEndpoint = {
@@ -44,8 +41,13 @@ export type PdfTextSelection = {
 };
 
 type PdfReaderProps = {
+  copy: CopyId;
   url: string;
   title: string;
+  /** The copy's highlights, drawn over the text. */
+  highlights: readonly Highlight[];
+  /** Create a highlight over `range`, or delete the reader's highlights it overlaps. */
+  onToggleHighlight: (range: WordRange) => void;
   page: number;
   zoom: number;
   darkInk: boolean;
@@ -54,21 +56,10 @@ type PdfReaderProps = {
   onPageCount: (count: number) => void;
   onToggleInk: () => void;
   onToggleSpread: () => void;
-  onClarifySelection: (text: string, page: number) => void;
-  onSaveReference: (text: string, page: number) => void;
-  pageSubset?: number[];
-  pageJump?: number;
-  pageLayouts?: LayoutPage[];
-  section?: PaperSection;
-  onOpenFullPaper?: (page: number) => void;
-  onOpenPaper?: (id: string) => void;
   onZoom?: (delta: number) => void;
-  onReturnToMap?: () => void;
   onGloss?: () => void;
   keyboardEnabled?: boolean;
   toolbarVisible?: boolean;
-  /** Land on this stored sentence once the reading index loads. */
-  sourceFocus?: SourceFocus;
 };
 
 type PdfPageCanvasProps = {
@@ -84,10 +75,6 @@ type PdfPageCanvasProps = {
   onError: (message: string) => void;
   onTextLayer: (page: number, viewport: PageViewport | null, hasText: boolean) => void;
   lazy?: boolean;
-  layout?: LayoutPage;
-  crop?: SectionCrop;
-  readingWidth?: number;
-  readingHeight?: number;
   sourceMarks: SourceMark[];
   sourceText: string;
   sourceDimensions?: { width: number; height: number };
@@ -95,6 +82,8 @@ type PdfPageCanvasProps = {
 
 type SelectionState = {
   value: PdfTextSelection;
+  /** The selection on each page, in that page's points from its top left, for word lookup. */
+  pageRects: { page: number; rect: TextRect }[];
   menuLeft: number;
   menuTop: number;
 };
@@ -134,10 +123,6 @@ function PdfPageCanvas({
   onError,
   onTextLayer,
   lazy = false,
-  layout,
-  crop,
-  readingWidth,
-  readingHeight,
   sourceMarks,
   sourceText,
   sourceDimensions,
@@ -177,22 +162,13 @@ function PdfPageCanvas({
       .then(async (pdfPage) => {
         if (controller.signal.aborted) return;
         const base = pdfPage.getViewport({ scale: 1 });
-        const measured = visualFit ? await pdfVisualBounds(pdfPage, crop, layout) : null;
+        const measured = visualFit ? await pdfVisualBounds(pdfPage) : null;
         controller.signal.throwIfAborted();
-        const full = crop === undefined ? { x_min: 0, y_min: 0, x_max: 1, y_max: 1 } : {
-          x_min: crop.bounds.x_min / (layout?.width ?? base.width), x_max: crop.bounds.x_max / (layout?.width ?? base.width),
-          y_min: crop.bounds.y_min / (layout?.height ?? base.height), y_max: crop.bounds.y_max / (layout?.height ?? base.height),
-        };
-        const visual = measured === null ? full : {
-          x_min: Math.max(full.x_min, measured.x_min), x_max: Math.min(full.x_max, measured.x_max),
-          y_min: Math.max(full.y_min, measured.y_min), y_max: Math.min(full.y_max, measured.y_max),
-        };
-        surface.dataset.pdfWidth = String(layout?.width ?? base.width);
-        surface.dataset.pdfHeight = String(layout?.height ?? base.height);
-        const fitWidth = visualFit ? (visual.x_max - visual.x_min) * base.width
-          : crop === undefined ? base.width : readingWidth ?? base.width;
-        const fitHeight = visualFit ? (visual.y_max - visual.y_min) * base.height
-          : crop === undefined ? base.height : readingHeight ?? base.height;
+        const visual = measured ?? { x_min: 0, y_min: 0, x_max: 1, y_max: 1 };
+        surface.dataset.pdfWidth = String(base.width);
+        surface.dataset.pdfHeight = String(base.height);
+        const fitWidth = (visual.x_max - visual.x_min) * base.width;
+        const fitHeight = (visual.y_max - visual.y_min) * base.height;
         const host = frameRef.current?.closest<HTMLElement>(".pdf-viewport");
         const caption = frameRef.current?.querySelector("figcaption");
         const hostStyle = host === null || host === undefined ? null : getComputedStyle(host);
@@ -204,12 +180,6 @@ function PdfPageCanvas({
         const fitScale = Math.max(0.1, fit === "height"
           ? (slotHeight - verticalSpacing) / fitHeight : (slotWidth - 28) / fitWidth);
         const viewport = pdfPage.getViewport({ scale: fitScale * zoom });
-        const scaleX = viewport.width / (layout?.width ?? base.width);
-        const scaleY = viewport.height / (layout?.height ?? base.height);
-        const left = (crop?.bounds.x_min ?? 0) * scaleX;
-        const top = (crop?.bounds.y_min ?? 0) * scaleY;
-        const width = crop === undefined ? viewport.width : (crop.bounds.x_max - crop.bounds.x_min) * scaleX;
-        const height = crop === undefined ? viewport.height : (crop.bounds.y_max - crop.bounds.y_min) * scaleY;
         const renderLeft = visual.x_min * viewport.width, renderTop = visual.y_min * viewport.height;
         const renderWidth = (visual.x_max - visual.x_min) * viewport.width;
         const renderHeight = (visual.y_max - visual.y_min) * viewport.height;
@@ -217,40 +187,31 @@ function PdfPageCanvas({
         const context = canvas.getContext("2d", { alpha: false });
         if (context === null) throw new Error("Canvas rendering is unavailable");
 
-        surface.style.width = `${width}px`;
-        surface.style.height = `${height}px`;
+        surface.style.width = `${viewport.width}px`;
+        surface.style.height = `${viewport.height}px`;
         // Clip only the surrounding paper. The surface and all text/highlight
         // coordinates retain their original geometry inside this window.
         pageWindow.style.width = `${renderWidth}px`;
         pageWindow.style.height = `${renderHeight}px`;
-        surface.style.left = `${left - renderLeft}px`;
-        surface.style.top = `${top - renderTop}px`;
+        surface.style.left = `${-renderLeft}px`;
+        surface.style.top = `${-renderTop}px`;
         surface.style.setProperty("--total-scale-factor", String(viewport.scale));
         // Allocate only visible pixels, even when a sparse page fits at a large scale.
         canvas.width = Math.ceil(renderWidth * pixelRatio);
         canvas.height = Math.ceil(renderHeight * pixelRatio);
         canvas.style.width = `${renderWidth}px`;
         canvas.style.height = `${renderHeight}px`;
-        canvas.style.left = `${renderLeft - left}px`;
-        canvas.style.top = `${renderTop - top}px`;
+        canvas.style.left = `${renderLeft}px`;
+        canvas.style.top = `${renderTop}px`;
         if (visualFit) canvas.dataset.pageCrop = JSON.stringify({ x: visual.x_min, y: visual.y_min,
           width: visual.x_max - visual.x_min, height: visual.y_max - visual.y_min });
         else delete canvas.dataset.pageCrop;
         textLayerContainer.style.width = `${viewport.width}px`;
         textLayerContainer.style.height = `${viewport.height}px`;
-        textLayerContainer.style.left = `${-left}px`;
-        textLayerContainer.style.top = `${-top}px`;
-        // Render directly into the cropped canvas. No hidden full page can be
-        // revealed by scrolling, and transition snapshots contain only the crop.
+        textLayerContainer.style.left = "0px";
+        textLayerContainer.style.top = "0px";
+        // Render directly into the visible window of the canvas, so no hidden paper is drawn.
         context.save();
-        if (crop !== undefined) {
-          context.fillStyle = "white";
-          context.fillRect(0, 0, canvas.width, canvas.height);
-          context.beginPath();
-          for (const r of crop.regions) context.rect((r.x_min * scaleX - renderLeft) * pixelRatio,
-            (r.y_min * scaleY - renderTop) * pixelRatio, (r.x_max - r.x_min) * scaleX * pixelRatio, (r.y_max - r.y_min) * scaleY * pixelRatio);
-          context.clip();
-        }
 
         renderTask = pdfPage.render({
           canvas,
@@ -281,7 +242,6 @@ function PdfPageCanvas({
         textDivs.forEach((textDiv, index) => {
           textDiv.dataset.textIndex = String(index);
         });
-        if (crop !== undefined) cropTextLayer(textLayer.div, crop.regions, scaleX, scaleY);
         const hasText = Array.from(textLayer.div.querySelectorAll("span")).some((textDiv) => textDiv.textContent.trim().length > 0);
         textLayerContainer.dataset.textReady = "true";
         onTextLayer(page, viewport, hasText);
@@ -298,22 +258,18 @@ function PdfPageCanvas({
       textLayer?.cancel();
       onTextLayer(page, null, false);
     };
-  }, [crop, document, fit, layout, onError, onTextLayer, page, readingHeight, readingWidth, slotHeight, slotWidth, visible, visualFit, zoom]);
+  }, [document, fit, onError, onTextLayer, page, slotHeight, slotWidth, visible, visualFit, zoom]);
 
-  const placeholderScale = Math.max(.1, fit === "height" ? (slotHeight - 40) / (readingHeight ?? layout?.height ?? 792)
-    : (slotWidth - 28) / (readingWidth ?? layout?.width ?? 612)) * zoom;
+  const pageWidth = sourceDimensions?.width ?? 612;
+  const pageHeight = sourceDimensions?.height ?? 792;
+  const placeholderScale = Math.max(.1, fit === "height" ? (slotHeight - 40) / pageHeight : (slotWidth - 28) / pageWidth) * zoom;
 
   return (
-    <figure className="pdf-page-frame" ref={frameRef} data-pdf-page={page} data-section-crop={crop === undefined ? undefined : "true"}
-      data-page-crop={crop === undefined || layout === undefined ? undefined : JSON.stringify({
-        x: crop.bounds.x_min / layout.width, y: crop.bounds.y_min / layout.height,
-        width: (crop.bounds.x_max - crop.bounds.x_min) / layout.width, height: (crop.bounds.y_max - crop.bounds.y_min) / layout.height,
-      })}>
-      {/* Placeholder dimensions must never overwrite a rendered canvas's crop. */}
+    <figure className="pdf-page-frame" ref={frameRef} data-pdf-page={page}>
+      {/* Placeholder dimensions must never overwrite a rendered canvas's window. */}
       <div className="pdf-page-window" ref={windowRef} style={lazy && !visible ? {
-        width: (crop === undefined ? layout?.width ?? 612 : crop.bounds.x_max - crop.bounds.x_min) * placeholderScale,
-        aspectRatio: crop === undefined ? `${layout?.width ?? 612} / ${layout?.height ?? 792}`
-          : `${crop.bounds.x_max - crop.bounds.x_min} / ${crop.bounds.y_max - crop.bounds.y_min}`,
+        width: pageWidth * placeholderScale,
+        aspectRatio: `${pageWidth} / ${pageHeight}`,
       } : undefined}>
         <div className="pdf-page-surface" ref={surfaceRef}>
           <canvas
@@ -321,7 +277,7 @@ function PdfPageCanvas({
             className={darkInk ? "pdf-canvas dark-ink" : "pdf-canvas"}
             aria-label={`Page ${page} of ${pageCount}`}
           />
-          <PdfSourceMarks marks={sourceMarks} text={sourceText} page={page} width={sourceDimensions?.width ?? layout?.width ?? 612} height={sourceDimensions?.height ?? layout?.height ?? 792} crop={crop} />
+          <PdfSourceMarks marks={sourceMarks} text={sourceText} page={page} width={pageWidth} height={pageHeight} />
           <div
             ref={textLayerRef}
             className="pdf-text-layer-host"
@@ -329,15 +285,18 @@ function PdfPageCanvas({
           />
         </div>
       </div>
-      <PdfSourceLineNumbers marks={sourceMarks} page={page} width={sourceDimensions?.width ?? layout?.width ?? 612} height={sourceDimensions?.height ?? layout?.height ?? 792} crop={crop} />
+      <PdfSourceLineNumbers marks={sourceMarks} page={page} width={pageWidth} height={pageHeight} />
       <figcaption>{page}</figcaption>
     </figure>
   );
 }
 
 export function PdfReader({
+  copy,
   url,
   title,
+  highlights,
+  onToggleHighlight,
   page,
   zoom,
   darkInk,
@@ -346,20 +305,10 @@ export function PdfReader({
   onPageCount,
   onToggleInk,
   onToggleSpread,
-  onClarifySelection,
-  onSaveReference,
-  pageSubset,
-  pageJump = 0,
-  pageLayouts,
-  section,
-  onOpenFullPaper,
-  onOpenPaper,
   onZoom,
-  onReturnToMap,
   onGloss,
   keyboardEnabled = true,
   toolbarVisible = true,
-  sourceFocus,
 }: PdfReaderProps) {
   const { document: pdfDocument, loading, error: loadError } = usePdfDocument(url);
   const [error, setError] = useState<string | null>(null);
@@ -367,7 +316,7 @@ export function PdfReader({
   const [containerHeight, setContainerHeight] = useState(650);
   const [fit, setFit] = useState<"width" | "height">("height");
   const [visualFit, setVisualFit] = useState(false);
-  const [flow, setFlow] = useState<"paged" | "continuous">(pageSubset === undefined ? "paged" : "continuous");
+  const [flow, setFlow] = useState<"paged" | "continuous">("paged");
   const [axis, setAxis] = useState<"vertical" | "horizontal">("vertical");
   const [selectionState, setSelectionState] = useState<SelectionState | null>(null);
   const [copyLabel, setCopyLabel] = useState("Copy");
@@ -397,37 +346,22 @@ export function PdfReader({
     if (pdfDocument !== null) onPageCount(pdfDocument.numPages);
   }, [onPageCount, pdfDocument]);
 
-  // Cached search can finish before PDF.js loads. Keep section boundaries valid
-  // using the already available page layouts during that interval.
-  const pageCount = pdfDocument?.numPages ?? pageLayouts?.reduce((count, layout) => Math.max(count, layout.number), 1) ?? 1;
-  const crops = useMemo(() => new Map(pageLayouts?.map((layout) => [layout.number,
-    section === undefined ? null : sectionPageCrop(section, layout, pageCount)])), [pageCount, pageLayouts, section]);
-  const readingWidth = Math.max(1, ...Array.from(crops.values()).flatMap((crop) => crop === null ? [] : [crop.bounds.x_max - crop.bounds.x_min]));
-  const readingHeight = Math.max(1, ...Array.from(crops.values()).flatMap((crop) => crop === null ? [] : [crop.bounds.y_max - crop.bounds.y_min]));
-  const step = flow === "paged" && spread && pageSubset === undefined ? 2 : 1;
-  const availablePages = useMemo(() => pageSubset !== undefined
-      ? [...new Set(pageSubset)].filter((value) => Number.isInteger(value) && value >= 1 && value <= pageCount).sort((a, b) => a - b)
-      : Array.from({ length: pageCount }, (_, index) => index + 1), [pageCount, pageSubset]);
+  const pageCount = pdfDocument?.numPages ?? 1;
+  const step = flow === "paged" && spread ? 2 : 1;
+  const availablePages = useMemo(() => Array.from({ length: pageCount }, (_, index) => index + 1), [pageCount]);
   const visiblePages = flow === "continuous" ? availablePages : step === 2 && page < pageCount ? [page, page + 1] : [page];
   const slotWidth = step === 2 ? Math.max(160, (containerWidth - 36) / 2) : containerWidth;
   const lastVisiblePage = visiblePages[visiblePages.length - 1] ?? page;
-  const sourceTools = usePdfSourceTools({ url, page, root: readerRef, pageSubset, crops, markPages: flow === "paged" ? visiblePages : [readingPage - 1, readingPage, readingPage + 1, page], prefetchReady: pdfDocument !== null, onPage, onOpenFullPaper, onClarify: onClarifySelection, onSave: onSaveReference, focus: sourceFocus });
+  const sourceTools = usePdfSourceTools({ url, copy, highlights, page, root: readerRef, markPages: flow === "paged" ? visiblePages : [readingPage - 1, readingPage, readingPage + 1, page], prefetchReady: pdfDocument !== null, onPage, onToggleHighlight });
   const sourceKey = sourceTools.onKey;
   const sourceQuit = sourceTools.quit;
   const linkHints = usePdfLinkHints({ url, page, document: pdfDocument, root: readerRef, enabled: keyboardEnabled,
-    context: `${flow}:${axis}:${fit}:${visualFit}:${zoom}:${containerWidth}:${containerHeight}`, crops, pageSubset,
-    loadIndex: sourceTools.loadIndex, onPage, onOpenFullPaper });
+    context: `${flow}:${axis}:${fit}:${visualFit}:${zoom}:${containerWidth}:${containerHeight}`,
+    loadIndex: sourceTools.loadIndex, onPage });
   const linkKey = linkHints.onKey;
   const linkActive = linkHints.active;
   const linkQuit = linkHints.quit;
   const linkOwnsPageJump = linkHints.ownsPageJump;
-  const paperId = useMemo(() => { const match = /^\/api\/papers\/([^/?#]+)\/source(?:[?#]|$)/u.exec(url); return match?.[1] === undefined ? null : decodeURIComponent(match[1]); }, [url]);
-  const grading = usePdfObjectGrading({ paperId, url, page, document: pdfDocument, root: readerRef, enabled: keyboardEnabled && pageSubset === undefined,
-    context: `${flow}:${axis}:${fit}:${visualFit}:${zoom}:${containerWidth}:${containerHeight}`, loadIndex: sourceTools.loadIndex, onPage, onOpenPaper });
-  const gradingKey = grading.onKey;
-  const gradingActive = grading.active;
-  const gradingQuit = grading.quit;
-  const figureRegions = usePdfObjectRegions({ paperId, enabled: pdfDocument !== null, onReady: sourceTools.refreshIndex });
 
   // The page in view counts as reached once per visit and is the position saved for a reopen.
   const shownPage = flow === "continuous" ? readingPage : page;
@@ -458,7 +392,7 @@ export function PdfReader({
       else host.scrollLeft += target.getBoundingClientRect().left - host.getBoundingClientRect().left - 12;
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [axis, flow, linkOwnsPageJump, page, pageJump, pdfDocument]);
+  }, [axis, flow, linkOwnsPageJump, page, pdfDocument]);
 
   const changeFit = useCallback((next: "width" | "height", visual = false) => { setFit(next); setVisualFit(visual); onZoom?.(1 - zoom); }, [onZoom, zoom]);
   const changeFlow = useCallback(() => {
@@ -503,7 +437,7 @@ export function PdfReader({
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Shift") return;
       if (event.defaultPrevented || handleNotesPaneKey(event)) { clearPendingG(); return; }
-      if (window.document.querySelector(".section-figure-view") !== null || event.target instanceof Element && event.target.closest(".notes-panel") !== null) { clearPendingG(); return; }
+      if (event.target instanceof Element && event.target.closest(".notes-panel") !== null) { clearPendingG(); return; }
       const target = event.target;
       if (event.isComposing || event.metaKey || event.altKey || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
         || target instanceof HTMLSelectElement || target instanceof HTMLElement && target.isContentEditable) { clearPendingG(); return; }
@@ -512,10 +446,6 @@ export function PdfReader({
       }
       const prefixed = pendingG.current !== null;
       clearPendingG();
-      // Grading owns every key while active, including f; otherwise link hints keep first refusal.
-      if ((gradingActive || event.key === OBJECT_GRADING_KEY && !linkActive && !sourceTools.cursorMode && !sourceTools.visualMode && !sourceTools.localMode) && flushSync(() => gradingKey(event))) {
-        event.preventDefault(); event.stopImmediatePropagation(); return;
-      }
       if ((linkActive || event.key === "f" || event.ctrlKey && event.key === "o") && flushSync(() => linkKey(event))) {
         event.preventDefault(); event.stopImmediatePropagation(); return;
       }
@@ -560,7 +490,7 @@ export function PdfReader({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [availablePages, axis, changeAxis, changeFit, changeFlow, clearPendingG, flow, gradingActive, gradingKey, keyboardEnabled, linkActive, linkKey, onGloss, onPage, page, sourceKey, sourceTools.cursorMode, sourceTools.localMode, sourceTools.visualMode, step]);
+  }, [availablePages, axis, changeAxis, changeFit, changeFlow, clearPendingG, flow, keyboardEnabled, linkActive, linkKey, onGloss, onPage, page, sourceKey, sourceTools.cursorMode, sourceTools.visualMode, step]);
 
   const handleTextLayer = useCallback(
     (pageNumber: number, viewport: PageViewport | null): void => {
@@ -586,10 +516,25 @@ export function PdfReader({
 
     const range = selection.getRangeAt(0);
     const layerElements = Array.from(root.querySelectorAll<HTMLElement>(".pdf-text-layer"));
+    const surfaces = Array.from(root.querySelectorAll<HTMLElement>(".pdf-page-surface"));
     const pdfRects: PdfSelectionRect[] = [];
+    const pageRects: SelectionState["pageRects"] = [];
     let menuRect: DOMRect | null = null;
     for (const clientRect of Array.from(range.getClientRects())) {
       if (clientRect.width <= 0 || clientRect.height <= 0) continue;
+      for (const surface of surfaces) {
+        const bounds = surface.getBoundingClientRect();
+        const pageNumber = Number(surface.closest<HTMLElement>("[data-pdf-page]")?.dataset.pdfPage);
+        if (bounds.width <= 0 || !Number.isInteger(pageNumber) || clientRect.right <= bounds.left || clientRect.left >= bounds.right
+          || clientRect.bottom <= bounds.top || clientRect.top >= bounds.bottom) continue;
+        const width = Number(surface.dataset.pdfWidth ?? 612) / bounds.width;
+        const height = Number(surface.dataset.pdfHeight ?? 792) / bounds.height;
+        pageRects.push({ page: pageNumber, rect: {
+          x_min: (clientRect.left - bounds.left) * width, x_max: (clientRect.right - bounds.left) * width,
+          y_min: (clientRect.top - bounds.top) * height, y_max: (clientRect.bottom - bounds.top) * height,
+        } });
+        break;
+      }
       for (const layer of layerElements) {
         const layerRect = layer.getBoundingClientRect();
         const left = Math.max(clientRect.left, layerRect.left);
@@ -633,6 +578,7 @@ export function PdfReader({
     };
     setSelectionState({
       value,
+      pageRects,
       menuLeft: Math.max(12, Math.min(window.innerWidth - 12, menuRect.left + menuRect.width / 2)),
       menuTop: Math.max(12, Math.min(window.innerHeight - 12, menuRect.bottom + 9)),
     });
@@ -673,7 +619,6 @@ export function PdfReader({
     if (node === null) return;
     const quit = (event: Event) => {
       if (flushSync(linkQuit)) { event.preventDefault(); return; }
-      if (flushSync(gradingQuit)) { event.preventDefault(); return; }
       if (pendingG.current !== null) { clearPendingG(); event.preventDefault(); return; }
       const closed = flushSync(sourceQuit);
       if (closed) { event.preventDefault(); return; }
@@ -681,14 +626,18 @@ export function PdfReader({
     };
     node.addEventListener("source-quit", quit);
     return () => node.removeEventListener("source-quit", quit);
-  }, [clearPendingG, clearSelection, gradingQuit, linkQuit, selectionState, sourceQuit]);
+  }, [clearPendingG, clearSelection, linkQuit, selectionState, sourceQuit]);
+
+  const index = sourceTools.index;
+  const selectedRange = selectionState === null || index === null ? null : wordsInRects(index, selectionState.pageRects);
+  const selectedHighlights = selectedRange === null ? []
+    : overlappingHighlights(highlights.filter((highlight) => highlight.origin === "user"), selectedRange);
 
   return (
     <section ref={readerRef} className="pdf-reader" tabIndex={-1} aria-label={`PDF: ${title}`} data-flow={flow} data-axis={axis} data-fit={fit}
       data-fit-bounds={visualFit ? "visual" : "page"}
-      data-source-local-mode={linkHints.active || gradingActive || sourceTools.localMode || selectionState !== null ? "true" : undefined}
+      data-source-local-mode={linkHints.active || sourceTools.localMode || selectionState !== null ? "true" : undefined}
       data-link-hints={linkHints.active ? "true" : undefined}
-      data-object-grading={gradingActive ? "true" : undefined}
       data-source-visual={keyboardEnabled && sourceTools.visualMode ? "true" : undefined}
       data-source-cursor={keyboardEnabled && sourceTools.cursorMode ? "true" : undefined}
       data-line-numbers={sourceTools.cursorMode ? sourceTools.lineNumberMode : undefined}
@@ -705,22 +654,21 @@ export function PdfReader({
         const frame = surface?.closest<HTMLElement>("[data-pdf-page]");
         if (surface === null || frame === null || frame === undefined) return;
         const pageNumber = Number(frame.dataset.pdfPage);
-        const dimensions = sourceTools.index?.pages.find((item) => item.number === pageNumber) ?? pageLayouts?.find((item) => item.number === pageNumber);
-        const crop = crops.get(pageNumber);
+        const dimensions = sourceTools.index?.pages.find((item) => item.number === pageNumber);
         const bounds = surface.getBoundingClientRect();
         const selectedRect = range?.getClientRects()[0];
         const x = (selectedRect?.left ?? event.clientX) - bounds.left;
         const y = (selectedRect?.top ?? event.clientY) - bounds.top;
-        sourceTools.pointerCursor(pageNumber, (crop?.bounds.x_min ?? 0) + x / bounds.width * (crop === null || crop === undefined ? dimensions?.width ?? Number(surface.dataset.pdfWidth ?? 612) : crop.bounds.x_max - crop.bounds.x_min),
-          (crop?.bounds.y_min ?? 0) + y / bounds.height * (crop === null || crop === undefined ? dimensions?.height ?? Number(surface.dataset.pdfHeight ?? 792) : crop.bounds.y_max - crop.bounds.y_min));
+        sourceTools.pointerCursor(pageNumber, x / bounds.width * (dimensions?.width ?? Number(surface.dataset.pdfWidth ?? 612)),
+          y / bounds.height * (dimensions?.height ?? Number(surface.dataset.pdfHeight ?? 792)));
       }}>
       <div className="pdf-toolbar" hidden={!toolbarVisible}>
-        {pageSubset === undefined ? <div>
-          <span className="eyebrow">Source document{figureRegions.chip}</span>
+        <div>
+          <span className="eyebrow">Source document</span>
           <strong>{title}</strong>
-        </div> : <button className="return-to-map" type="button" onClick={onReturnToMap}>← Map</button>}
+        </div>
         <div className="pdf-controls">
-          {pageSubset === undefined && flow === "paged" && <><button type="button" onClick={() => onPage(Math.max(1, page - step))} disabled={page <= 1}>
+          {flow === "paged" && <><button type="button" onClick={() => onPage(Math.max(1, page - step))} disabled={page <= 1}>
             <span>Prev</span>
           </button>
           <span>
@@ -736,17 +684,14 @@ export function PdfReader({
           <button type="button" className={spread ? "is-active" : ""} onClick={onToggleSpread}>
             {spread ? "Two pages" : "One page"}
           </button></>}
-          {(pageSubset !== undefined || flow === "continuous") && <>
-            <select aria-label="Source page" value={flow === "continuous" && availablePages.includes(readingPage) ? readingPage : page} onChange={(event) => {
+          {flow === "continuous" && <>
+            <select aria-label="Source page" value={availablePages.includes(readingPage) ? readingPage : page} onChange={(event) => {
               const next = Number(event.target.value); setReadingPage(next); onPage(next);
             }}>
               {availablePages.map((value) => <option key={value} value={value}>Page {value} / {pageCount}</option>)}
             </select>
             <button type="button" aria-label="Zoom out source pages" disabled={zoom <= .6} onClick={() => onZoom?.(-.1)}>−</button>
             <button type="button" aria-label="Zoom in source pages" disabled={zoom >= 2} onClick={() => onZoom?.(.1)}>+</button>
-            {pageSubset !== undefined && <button type="button" onClick={() => {
-              onOpenFullPaper?.(flow === "continuous" ? readingPage : page);
-            }}>Open full paper ↗</button>}
           </>}
           <button type="button" aria-label="Fit width" title="Fit page width (W); fit content width (gW)" className={fit === "width" && !visualFit ? "is-active" : ""} onClick={() => changeFit("width")}>W</button>
           <button type="button" aria-label="Fit height" title="Fit page height (H); fit content height (gH)" className={fit === "height" && !visualFit ? "is-active" : ""} onClick={() => changeFit("height")}>H</button>
@@ -760,9 +705,7 @@ export function PdfReader({
       <div className={`pdf-viewport ${step === 2 ? "is-spread" : ""}`} ref={containerRef} tabIndex={0} aria-label="PDF pages">
         {loading && <div className="reader-message"><span className="loader" /> Rendering source…</div>}
         {(error ?? loadError) !== null && <div className="reader-message error-message">{error ?? loadError}</div>}
-        {pdfDocument !== null && visiblePages.map((visiblePage) => pageSubset !== undefined && crops.get(visiblePage) == null
-          ? <p className="reader-message" key={visiblePage}>Exact section bounds are unavailable for page {visiblePage}.{" "}
-            <button type="button" onClick={() => onOpenFullPaper?.(visiblePage)}>Open full page ↗</button></p> : (
+        {pdfDocument !== null && visiblePages.map((visiblePage) => (
           <PdfPageCanvas
             key={visiblePage}
             document={pdfDocument}
@@ -777,10 +720,6 @@ export function PdfReader({
             onError={handleRenderError}
             onTextLayer={handleTextLayer}
             lazy={flow === "continuous"}
-            layout={pageLayouts?.find((item) => item.number === visiblePage)}
-            crop={pageSubset === undefined ? undefined : crops.get(visiblePage) ?? undefined}
-            readingWidth={pageSubset === undefined ? undefined : readingWidth}
-            readingHeight={pageSubset === undefined ? undefined : readingHeight}
             sourceMarks={sourceTools.marks}
             sourceText={sourceTools.index?.text ?? ""}
             sourceDimensions={sourceTools.index?.pages.find((item) => item.number === visiblePage)}
@@ -789,8 +728,6 @@ export function PdfReader({
       </div>
       {sourceTools.panel}
       {linkHints.panel}
-      {grading.panel}
-      {!toolbarVisible && figureRegions.floating}
       {selectionState !== null && (
         <div
           className="pdf-selection-menu"
@@ -805,16 +742,14 @@ export function PdfReader({
               : `pages ${selectionState.value.pages[0]}–${selectionState.value.pages.at(-1)}`}
           </span>
           <button type="button" onClick={copySelection}>{copyLabel}</button>
-          <button type="button" onClick={() => {
-            onSaveReference(selectionState.value.text, selectionState.value.pages[0] ?? page);
-            clearSelection();
-          }}>Save citation</button>
           <button
             type="button"
             className="is-primary"
-            onClick={() => { onClarifySelection(selectionState.value.text, selectionState.value.pages[0] ?? page); clearSelection(); }}
+            disabled={selectedRange === null}
+            title={selectedRange === null ? "The selection holds no extracted words" : undefined}
+            onClick={() => { if (selectedRange !== null) onToggleHighlight(selectedRange); clearSelection(); }}
           >
-            Ask about this
+            {selectedHighlights.length > 0 ? "Remove highlight" : "Highlight"}
           </button>
           <button type="button" className="pdf-selection-close" onClick={clearSelection} aria-label="Clear selection">×</button>
         </div>

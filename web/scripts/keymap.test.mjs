@@ -67,8 +67,8 @@ test('should list each chord once when a binding has alternatives', () => {
   }
 });
 
-test('should show the list, picker, membership and history contexts when the key map renders', () => {
-  assert.deepEqual(helpGroups().map((group) => group.title), ['Lists', 'List page', 'Add to a list (Y)', 'Lists this paper is on (M)', 'History']);
+test('should show the history and graph contexts when the key map renders', () => {
+  assert.deepEqual(helpGroups().map((group) => group.title), ['History', 'Citation graph']);
 });
 
 // Drift: every key the pages handle is declared. Source scan, not behaviour: it catches a new
@@ -81,13 +81,8 @@ const bare = (id) => new Set(chords(id).filter((chord) => !chord.startsWith('Ctr
 const withCtrl = (id) => new Set([...bare(id), ...chords(id).filter((chord) => chord.startsWith('Ctrl-')).map((chord) => chord.slice(5))]);
 
 for (const [file, id, pattern] of [
-  ['components/ListPage.tsx', 'list-page', /case "([^"]+)":|\bkey === "([^"]+)"/gu],
-  ['components/ListsPage.tsx', 'lists', /\bkey === "([^"]+)"/gu],
   ['components/HistoryPage.tsx', 'history', /\bkey === "([^"]+)"/gu],
-  ['components/ListViews/Acquire.tsx', 'list-page', /\bkey === "([^"]+)"/gu],
-  ['components/ListViews/ColumnKeys.ts', 'list-page', /\bkey === "([^"]+)"/gu],
-  ['components/ListPicker.tsx', 'picker', /\bkey === "([^"]+)"/gu],
-  ['components/ListMembership.tsx', 'membership', /\bkey === "([^"]+)"/gu],
+  ['components/CitationGraph.tsx', 'graph', /\bkey === "([^"]+)"/gu],
 ]) {
   test(`should declare every key when ${file} handles it`, async () => {
     const source = await readFile(new URL(`../src/${file}`, import.meta.url), 'utf8');
@@ -104,24 +99,16 @@ for (const [file, id, pattern] of [
   });
 }
 
-test('should declare every sequence when the list pages recognise it', async () => {
-  const source = await readFile(new URL('../src/lib/listKeys.ts', import.meta.url), 'utf8');
+test('should declare every sequence when the history page recognises it', async () => {
+  const source = await readFile(new URL('../src/lib/sequenceKeys.ts', import.meta.url), 'utf8');
   const sequences = [...source.matchAll(/^\s+([a-zA-Z]{2}): "[a-z-]+",$/gmu)].map((match) => match[1].split('').join(' '));
-  assert.ok(sequences.length >= 8, sequences.join(','));
-  const listPage = new Set(KEYMAP.find((entry) => entry.id === 'list-page').bindings.flatMap((entry) => entry.keys));
-  const missing = sequences.filter((chord) => !listPage.has(chord));
-  assert.deepEqual(missing, []);
+  assert.ok(sequences.length >= 6, sequences.join(','));
+  const history = new Set(KEYMAP.find((entry) => entry.id === 'history').bindings.flatMap((entry) => entry.keys));
+  assert.deepEqual(sequences.filter((chord) => !history.has(chord)), []);
 });
 
-test('should declare view keys one to seven on the list page when History takes one to five', () => {
+test('should let the history take digits one to five and the graph one and two when both are open in turn', () => {
   const keys = (id) => new Set(KEYMAP.find((entry) => entry.id === id).bindings.flatMap((entry) => entry.keys));
-  for (const digit of ['1', '2', '3', '4', '5', '6', '7']) assert.ok(keys('list-page').has(digit), digit);
   for (const digit of ['1', '2', '3', '4', '5']) assert.ok(keys('history').has(digit), digit);
-});
-
-test('should bind L to the Graph view on the list page when digit four also selects it', () => {
-  const page = KEYMAP.find((entry) => entry.id === 'list-page');
-  assert.ok(page.bindings.some((entry) => entry.keys.includes('L')));
-  assert.ok(page.bindings.some((entry) => entry.keys.includes('4')));
-  assert.deepEqual(findCollisions().filter((entry) => entry.keys === 'L'), []);
+  for (const digit of ['1', '2']) assert.ok(keys('graph').has(digit), digit);
 });

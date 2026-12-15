@@ -8,11 +8,11 @@ import {
 const at = (day, hour, minute = 0) => new Date(2026, 9, day, hour, minute).toISOString();
 let nextId = 1;
 const event = (over) => ({
-  id: nextId++, occurred_at: at(25, 10), session_id: 's1', kind: 'paper_opened', paper_id: null, work_id: null, list_id: null,
-  dwell_ms: null, detail: {}, client_seq: 0, work_title: null, ...over,
+  id: nextId++, at: at(25, 10), session: 's1', kind: 'paper_opened', copy: null, work: null, list: null, page: null,
+  dwell_ms: null, payload: null, client_seq: 0, work_title: null, ...over,
 });
-const session = (id, day, hour, events) => ({ session_id: id, started_at: at(day, hour), ended_at: at(day, hour, 40), events });
-const titleOf = (id) => (id === 'p1' ? 'Attention Is All You Need' : null);
+const session = (id, day, hour, events) => ({ session: id, started_at: at(day, hour), ended_at: at(day, hour, 40), events });
+const titleOf = (id) => (id === 1 ? 'Attention Is All You Need' : null);
 const NOW = new Date(2026, 9, 25, 15);
 
 test('should format dwell as seconds, minutes or hours when given milliseconds', () => {
@@ -35,26 +35,32 @@ test('should label days as today, yesterday or by date when given a day key', ()
 
 test('should describe each event kind without throwing when detail is missing', () => {
   const kinds = ['paper_opened', 'paper_left', 'view_changed', 'section_focused', 'figure_viewed', 'page_reached', 'search_run',
-    'question_asked', 'link_followed', 'digest_opened', 'graph_opened', 'work_inspected', 'list_opened', 'list_changed',
-    'list_generated', 'fetch_requested'];
+    'question_asked', 'link_followed', 'digest_opened', 'graph_opened', 'work_inspected', 'list_opened', 'list_changed'];
   for (const kind of kinds) assert.ok(describeEvent(event({ kind }), titleOf).length > 0, kind);
 });
 
 test('should show the paper title and dwell when describing paper_left', () => {
-  const text = describeEvent(event({ kind: 'paper_left', paper_id: 'p1', dwell_ms: 252_000 }), titleOf);
+  const text = describeEvent(event({ kind: 'paper_left', copy: 1, dwell_ms: 252_000 }), titleOf);
   assert.equal(text, 'Left Attention Is All You Need · 4m 12s');
 });
 
-test('should fall back to the paper id when the library has no title', () => {
-  assert.equal(describeEvent(event({ kind: 'paper_opened', paper_id: 'gone' }), titleOf), 'Opened gone');
+test('should fall back to the work title, then the copy number, when the library has no title', () => {
+  assert.equal(describeEvent(event({ kind: 'paper_opened', copy: 7, work_title: 'Old paper' }), titleOf), 'Opened Old paper');
+  assert.equal(describeEvent(event({ kind: 'paper_opened', copy: 7 }), titleOf), 'Opened copy 7');
+  assert.equal(describeEvent(event({ kind: 'paper_opened' }), titleOf), 'Opened a paper');
+});
+
+test('should name the page when describing page_reached', () => {
+  assert.equal(describeEvent(event({ kind: 'page_reached', page: 12 }), titleOf), 'Reached page 12');
+  assert.equal(describeEvent(event({ kind: 'page_reached' }), titleOf), 'Reached page ?');
 });
 
 test('should keep unicode and quotes in a search query when describing it', () => {
-  assert.equal(describeEvent(event({ kind: 'search_run', detail: { query: 'Schrödinger "cat" 猫' } }), titleOf), 'Searched “Schrödinger "cat" 猫”');
+  assert.equal(describeEvent(event({ kind: 'search_run', payload: { query: 'Schrödinger "cat" 猫' } }), titleOf), 'Searched “Schrödinger "cat" 猫”');
 });
 
 test('should ignore a non-string query when describing a search', () => {
-  assert.equal(describeEvent(event({ kind: 'search_run', detail: { query: 7 } }), titleOf), 'Searched “”');
+  assert.equal(describeEvent(event({ kind: 'search_run', payload: { query: 7 } }), titleOf), 'Searched “”');
 });
 
 test('should ask for every kind when no group is on, and the union when some are', () => {
@@ -73,17 +79,17 @@ test('should toggle a group and ignore keys that name no group', () => {
 
 test('should rank session papers by dwell and sum repeated visits', () => {
   const s = session('s1', 25, 9, [
-    event({ kind: 'paper_left', paper_id: 'b', dwell_ms: 90_000, occurred_at: at(25, 10) }),
-    event({ kind: 'paper_left', paper_id: 'a', dwell_ms: 30_000, occurred_at: at(25, 9, 50) }),
-    event({ kind: 'paper_left', paper_id: 'a', dwell_ms: 70_000, occurred_at: at(25, 9, 30) }),
-    event({ kind: 'paper_opened', paper_id: 'c', occurred_at: at(25, 9, 5) }),
+    event({ kind: 'paper_left', copy: 102, dwell_ms: 90_000, at: at(25, 10) }),
+    event({ kind: 'paper_left', copy: 101, dwell_ms: 30_000, at: at(25, 9, 50) }),
+    event({ kind: 'paper_left', copy: 101, dwell_ms: 70_000, at: at(25, 9, 30) }),
+    event({ kind: 'paper_opened', copy: 103, at: at(25, 9, 5) }),
   ]);
-  assert.deepEqual(sessionPapers(s), [{ paperId: 'a', dwellMs: 100_000 }, { paperId: 'b', dwellMs: 90_000 }, { paperId: 'c', dwellMs: 0 }]);
+  assert.deepEqual(sessionPapers(s), [{ copy: 101, dwellMs: 100_000 }, { copy: 102, dwellMs: 90_000 }, { copy: 103, dwellMs: 0 }]);
 });
 
 test('should summarize a session by papers, dwell and searches, or by event count when empty', () => {
   const s = session('s1', 25, 9, [
-    event({ kind: 'paper_left', paper_id: 'a', dwell_ms: 252_000 }),
+    event({ kind: 'paper_left', copy: 101, dwell_ms: 252_000 }),
     event({ kind: 'search_run' }),
   ]);
   assert.equal(sessionSummary(s), '1 paper · 4m 12s · 1 search');
@@ -93,9 +99,9 @@ test('should summarize a session by papers, dwell and searches, or by event coun
 
 test('should group sessions under one heading per day and expand only chosen sessions', () => {
   const sessions = [
-    session('s1', 25, 14, [event({ session_id: 's1' })]),
-    session('s2', 25, 9, [event({ session_id: 's2' })]),
-    session('s3', 24, 20, [event({ session_id: 's3' }), event({ session_id: 's3' })]),
+    session('s1', 25, 14, [event({ session: 's1' })]),
+    session('s2', 25, 9, [event({ session: 's2' })]),
+    session('s3', 24, 20, [event({ session: 's3' }), event({ session: 's3' })]),
   ];
   const rows = buildRows(sessions, new Set(['s3']), NOW);
   assert.deepEqual(rows.map((row) => row.type), ['day', 'session', 'session', 'day', 'session', 'event', 'event']);
@@ -138,42 +144,42 @@ test('should step to the day of an event row when jumping from inside an expande
 });
 
 test('should merge a session split across pages and drop repeated events', () => {
-  const first = [session('s1', 25, 9, [event({ id: 10, occurred_at: at(25, 9, 30) }), event({ id: 9, occurred_at: at(25, 9, 20) })])];
-  const second = [{ ...session('s1', 25, 8, [event({ id: 9, occurred_at: at(25, 9, 20) }), event({ id: 8, occurred_at: at(25, 8, 10) })]) },
+  const first = [session('s1', 25, 9, [event({ id: 10, at: at(25, 9, 30) }), event({ id: 9, at: at(25, 9, 20) })])];
+  const second = [{ ...session('s1', 25, 8, [event({ id: 9, at: at(25, 9, 20) }), event({ id: 8, at: at(25, 8, 10) })]) },
     session('s0', 24, 9, [event({ id: 5 })])];
   const merged = mergeSessions(first, second);
-  assert.deepEqual(merged.map((item) => item.session_id), ['s1', 's0']);
+  assert.deepEqual(merged.map((item) => item.session), ['s1', 's0']);
   assert.deepEqual(merged[0].events.map((item) => item.id), [10, 9, 8]);
   assert.equal(merged[0].started_at, at(25, 8));
 });
 
 test('should keep events newest first when merging with equal timestamps', () => {
   const same = at(25, 9);
-  const merged = mergeSessions([], [session('s1', 25, 9, [event({ id: 1, occurred_at: same }), event({ id: 3, occurred_at: same }), event({ id: 2, occurred_at: same })])]);
+  const merged = mergeSessions([], [session('s1', 25, 9, [event({ id: 1, at: same }), event({ id: 3, at: same }), event({ id: 2, at: same })])]);
   assert.deepEqual(merged[0].events.map((item) => item.id), [3, 2, 1]);
 });
 
-test('should target the event paper, work and list, and the busiest paper for a session', () => {
+test('should target the event copy or work, and the busiest copy for a session', () => {
   const s = session('s1', 25, 9, [
-    event({ kind: 'paper_left', paper_id: 'a', dwell_ms: 10 }),
-    event({ kind: 'paper_left', paper_id: 'b', dwell_ms: 99 }),
+    event({ kind: 'paper_left', copy: 101, dwell_ms: 10 }),
+    event({ kind: 'paper_left', copy: 102, dwell_ms: 99 }),
   ]);
   const rows = buildRows([s], new Set(['s1']), NOW);
   const sessionRow = rows.find((row) => row.type === 'session');
   const eventRow = rows.find((row) => row.type === 'event');
-  assert.deepEqual(rowTarget(sessionRow), { paperId: 'b' });
-  assert.deepEqual(rowTarget(eventRow), { paperId: 'a' });
+  assert.deepEqual(rowTarget(sessionRow), { copy: 102 });
+  assert.deepEqual(rowTarget(eventRow), { copy: 101 });
   assert.deepEqual(rowTarget(rows[0]), {});
-  const inspected = buildRows([session('s2', 25, 9, [event({ kind: 'work_inspected', work_id: 'w1' }), event({ kind: 'list_opened', list_id: 'l1' })])], new Set(['s2']), NOW);
+  const inspected = buildRows([session('s2', 25, 9, [event({ kind: 'work_inspected', work: 31 }), event({ kind: 'list_opened', list: 4 })])], new Set(['s2']), NOW);
   const targets = inspected.filter((row) => row.type === 'event').map(rowTarget);
-  assert.deepEqual(targets, [{ workId: 'w1' }, { listId: 'l1' }]);
+  assert.deepEqual(targets, [{ work: 31 }, {}]);
   assert.deepEqual(rowTarget(inspected.find((row) => row.type === 'session')), {});
 });
 
 test('should keep one day group when a session crosses midnight and others sit between', () => {
-  const crossing = { session_id: 'late', started_at: at(24, 23, 30), ended_at: at(25, 0, 30), events: [event({ id: 90 })] };
+  const crossing = { session: 'late', started_at: at(24, 23, 30), ended_at: at(25, 0, 30), events: [event({ id: 90 })] };
   const merged = mergeSessions([crossing, session('today', 25, 9, [event({ id: 91 })])], []);
-  assert.deepEqual(merged.map((item) => item.session_id), ['today', 'late']);
+  assert.deepEqual(merged.map((item) => item.session), ['today', 'late']);
   const rows = buildRows(merged, new Set(), NOW);
   const keys = rows.map((row) => row.key).filter((key) => key.startsWith('day:'));
   assert.equal(new Set(keys).size, keys.length);

@@ -1,7 +1,7 @@
 // The projection behind the history page (spec: UI, History page): sessions grouped by day,
 // the rows `j/k` walk, kind filters and the label of each event. Pure, so Node tests drive it.
 
-import type { HistoryEventKind, HistoryEventView, HistorySession } from "../types";
+import type { CopyId, HistoryEvent, HistoryEventKind, HistorySession, WorkId } from "../types";
 
 export type KindGroup = {
   /** The key that toggles the group. */
@@ -14,8 +14,8 @@ export const KIND_GROUPS: readonly KindGroup[] = [
   { key: "1", label: "papers", kinds: ["paper_opened", "paper_left", "view_changed", "page_reached", "link_followed", "question_asked", "digest_opened"] },
   { key: "2", label: "sections", kinds: ["section_focused", "figure_viewed"] },
   { key: "3", label: "searches", kinds: ["search_run"] },
-  { key: "4", label: "graph", kinds: ["graph_opened", "work_inspected", "fetch_requested"] },
-  { key: "5", label: "lists", kinds: ["list_opened", "list_changed", "list_generated"] },
+  { key: "4", label: "graph", kinds: ["graph_opened", "work_inspected"] },
+  { key: "5", label: "lists", kinds: ["list_opened", "list_changed"] },
 ];
 
 /** The kinds to ask the server for; empty when no group is on, which means every kind. */
@@ -71,30 +71,25 @@ export function formatDwell(ms: number | null | undefined): string {
   return `${Math.floor(minutes / 60)}h ${pad(minutes % 60)}m`;
 }
 
-export type TitleOf = (paperId: string) => string | null;
+export type TitleOf = (copy: CopyId) => string | null;
 
-function detailText(event: HistoryEventView, key: string): string | null {
-  const value = event.detail[key];
+function detailText(event: HistoryEvent, key: string): string | null {
+  const value = event.payload?.[key];
   return typeof value === "string" && value.trim() !== "" ? value : null;
 }
 
-function detailNumber(event: HistoryEventView, key: string): number | null {
-  const value = event.detail[key];
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+function paperName(event: HistoryEvent, titleOf: TitleOf): string {
+  if (event.copy !== null) return titleOf(event.copy) ?? event.work_title ?? `copy ${event.copy}`;
+  return event.work_title ?? "a paper";
 }
 
-function paperName(event: HistoryEventView, titleOf: TitleOf): string {
-  if (event.paper_id === null) return "a paper";
-  return titleOf(event.paper_id) ?? event.paper_id;
-}
-
-function withDwell(text: string, event: HistoryEventView): string {
+function withDwell(text: string, event: HistoryEvent): string {
   return event.dwell_ms === null ? text : `${text} · ${formatDwell(event.dwell_ms)}`;
 }
 
 /** One line for an event. */
-export function describeEvent(event: HistoryEventView, titleOf: TitleOf): string {
-  const page = detailNumber(event, "page");
+export function describeEvent(event: HistoryEvent, titleOf: TitleOf): string {
+  const page = event.page;
   switch (event.kind) {
     case "paper_opened": return `Opened ${paperName(event, titleOf)}`;
     case "paper_left": return withDwell(`Left ${paperName(event, titleOf)}`, event);
@@ -110,14 +105,12 @@ export function describeEvent(event: HistoryEventView, titleOf: TitleOf): string
     case "work_inspected": return withDwell(`Inspected ${event.work_title ?? "a work"}`, event);
     case "list_opened": return "Opened a list";
     case "list_changed": return "Changed a list";
-    case "list_generated": return "Generated a list";
-    case "fetch_requested": return `Requested a copy of ${event.work_title ?? "a work"}`;
   }
 }
 
 /** Newest first, ties by id. */
-function newestFirst(left: HistoryEventView, right: HistoryEventView): number {
-  const byTime = Date.parse(right.occurred_at) - Date.parse(left.occurred_at);
+function newestFirst(left: HistoryEvent, right: HistoryEvent): number {
+  const byTime = Date.parse(right.at) - Date.parse(left.at);
   if (Number.isFinite(byTime) && byTime !== 0) return byTime;
   return right.id - left.id;
 }
@@ -129,15 +122,15 @@ function newestFirst(left: HistoryEventView, right: HistoryEventView): number {
 export function mergeSessions(shown: readonly HistorySession[], more: readonly HistorySession[]): HistorySession[] {
   const byId = new Map<string, HistorySession>();
   for (const session of [...shown, ...more]) {
-    const known = byId.get(session.session_id);
+    const known = byId.get(session.session);
     if (known === undefined) {
-      byId.set(session.session_id, { ...session, events: [...session.events].sort(newestFirst) });
+      byId.set(session.session, { ...session, events: [...session.events].sort(newestFirst) });
       continue;
     }
     const events = new Map(known.events.map((event) => [event.id, event]));
     for (const event of session.events) events.set(event.id, event);
-    byId.set(session.session_id, {
-      session_id: known.session_id,
+    byId.set(session.session, {
+      session: known.session,
       started_at: Date.parse(session.started_at) < Date.parse(known.started_at) ? session.started_at : known.started_at,
       ended_at: Date.parse(session.ended_at) > Date.parse(known.ended_at) ? session.ended_at : known.ended_at,
       events: [...events.values()].sort(newestFirst),
@@ -146,23 +139,23 @@ export function mergeSessions(shown: readonly HistorySession[], more: readonly H
   return [...byId.values()].sort((left, right) => Date.parse(right.started_at) - Date.parse(left.started_at));
 }
 
-export type PaperDwell = { paperId: string; dwellMs: number };
+export type PaperDwell = { copy: CopyId; dwellMs: number };
 
-/** The papers a session touched, most dwelt first, ties by first appearance (oldest event first). */
+/** The copies a session opened, most dwelt first, ties by first appearance (oldest event first). */
 export function sessionPapers(session: HistorySession): PaperDwell[] {
-  const order: string[] = [];
-  const dwell = new Map<string, number>();
+  const order: CopyId[] = [];
+  const dwell = new Map<CopyId, number>();
   for (const event of [...session.events].reverse()) {
-    if (event.paper_id === null) continue;
-    if (!dwell.has(event.paper_id)) {
-      dwell.set(event.paper_id, 0);
-      order.push(event.paper_id);
+    if (event.copy === null) continue;
+    if (!dwell.has(event.copy)) {
+      dwell.set(event.copy, 0);
+      order.push(event.copy);
     }
-    if (event.kind === "paper_left") dwell.set(event.paper_id, (dwell.get(event.paper_id) ?? 0) + (event.dwell_ms ?? 0));
+    if (event.kind === "paper_left") dwell.set(event.copy, (dwell.get(event.copy) ?? 0) + (event.dwell_ms ?? 0));
   }
   return order
-    .map((paperId) => ({ paperId, dwellMs: dwell.get(paperId) ?? 0 }))
-    .sort((left, right) => right.dwellMs - left.dwellMs || order.indexOf(left.paperId) - order.indexOf(right.paperId));
+    .map((copy) => ({ copy, dwellMs: dwell.get(copy) ?? 0 }))
+    .sort((left, right) => right.dwellMs - left.dwellMs || order.indexOf(left.copy) - order.indexOf(right.copy));
 }
 
 /** "2 papers · 14m 03s · 1 search" */
@@ -181,7 +174,7 @@ export function sessionSummary(session: HistorySession): string {
 export type HistoryRow =
   | { key: string; type: "day"; day: string; label: string }
   | { key: string; type: "session"; day: string; session: HistorySession; expanded: boolean }
-  | { key: string; type: "event"; day: string; session: HistorySession; event: HistoryEventView };
+  | { key: string; type: "event"; day: string; session: HistorySession; event: HistoryEvent };
 
 /** Day headings, then each session, then its events when it is expanded. */
 export function buildRows(sessions: readonly HistorySession[], expanded: ReadonlySet<string>, now: Date): HistoryRow[] {
@@ -193,11 +186,11 @@ export function buildRows(sessions: readonly HistorySession[], expanded: Readonl
       day = sessionDay;
       rows.push({ key: `day:${sessionDay}`, type: "day", day: sessionDay, label: dayLabel(sessionDay, now) });
     }
-    const open = expanded.has(session.session_id);
-    rows.push({ key: `session:${session.session_id}`, type: "session", day: sessionDay, session, expanded: open });
+    const open = expanded.has(session.session);
+    rows.push({ key: `session:${session.session}`, type: "session", day: sessionDay, session, expanded: open });
     if (!open) continue;
     for (const event of session.events) {
-      rows.push({ key: `event:${session.session_id}:${event.id}`, type: "event", day: sessionDay, session, event });
+      rows.push({ key: `event:${session.session}:${event.id}`, type: "event", day: sessionDay, session, event });
     }
   }
   return rows;
@@ -233,18 +226,17 @@ export function stepDay(rows: readonly HistoryRow[], current: string | null, dir
   return firsts[dayIndex + 1]?.key ?? here.key;
 }
 
-export type RowTarget = { paperId?: string; workId?: string; listId?: string };
+export type RowTarget = { copy?: CopyId; work?: WorkId };
 
-/** What `↵` and `Y` act on: an event's own paper, Work or list; a session's busiest paper. */
+/** What `↵` acts on: an event's own copy or work; a session's busiest copy. */
 export function rowTarget(row: HistoryRow): RowTarget {
   if (row.type === "day") return {};
   if (row.type === "event") {
     return {
-      ...(row.event.paper_id === null ? {} : { paperId: row.event.paper_id }),
-      ...(row.event.work_id === null ? {} : { workId: row.event.work_id }),
-      ...(row.event.list_id === null ? {} : { listId: row.event.list_id }),
+      ...(row.event.copy === null ? {} : { copy: row.event.copy }),
+      ...(row.event.work === null ? {} : { work: row.event.work }),
     };
   }
-  const paperId = sessionPapers(row.session)[0]?.paperId;
-  return paperId === undefined ? {} : { paperId };
+  const copy = sessionPapers(row.session)[0]?.copy;
+  return copy === undefined ? {} : { copy };
 }

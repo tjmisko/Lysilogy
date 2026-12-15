@@ -1,24 +1,22 @@
 import { useEffect, useRef } from "react";
-import { moveInSectionMap, type Direction } from "../lib/spatialNavigation";
+import { moveInPageGrid, type Direction } from "../lib/spatialNavigation";
 
 type GlobalKeyOptions = {
   enabled: boolean;
-  activeIndex: number;
-  itemCount: number;
-  view: "abstract" | "overview" | "glossary" | "text" | "sources";
-  textMode: "markdown" | "pdf";
-  /** Which segmentation the Overview shows; the outline is a plain list moved with j/k. */
-  overviewMode?: "units" | "outline";
-  onMove: (index: number) => void;
+  /** The Overview's active page. */
+  activePage: number;
+  pageCount: number;
+  view: "abstract" | "overview" | "glossary" | "text" | "graph";
+  textMode: "plain" | "pdf";
+  onMovePage: (page: number) => void;
   onOpen: () => void;
-  onDigest: () => void;
   onGloss: () => void;
   onHelp: () => void;
   onLiterature: () => void;
   onSearch: () => void;
   onOpenPicker: () => void;
   onToggleView: () => void;
-  onToggleMarkdown: () => void;
+  onTogglePlain: () => void;
   onToggleSpread: () => void;
   onEscape: () => void;
   onPrevious: () => void;
@@ -26,10 +24,9 @@ type GlobalKeyOptions = {
   onPreviousPaper: () => void;
   onNextPaper: () => void;
   onInvert: () => void;
-  onToggleAiHighlights: () => void;
+  onToggleModelHighlights: () => void;
   onToggleUserHighlights: () => void;
   onToggleMarkMode: () => void;
-  onToggleOverviewMode?: () => void;
   onZoom: (delta: number) => void;
   onScroll: (delta: number) => void;
   onScrollTo: (edge: "start" | "end") => void;
@@ -85,15 +82,8 @@ export function useGlobalKeys(options: GlobalKeyOptions): void {
       }
 
       const move = (direction: Direction) => {
-        if (current.overviewMode === "outline") {
-          // The outline is a single column: up and down step through it, left and right do nothing.
-          if (direction === "left" || direction === "right") return;
-          const step = direction === "down" ? 1 : -1;
-          current.onMove(Math.max(0, Math.min(current.itemCount - 1, current.activeIndex + step)));
-          return;
-        }
-        const next = moveInSectionMap(current.activeIndex, direction);
-        if (next !== null) current.onMove(next);
+        const next = moveInPageGrid(current.activePage, direction);
+        if (next !== null) current.onMovePage(next);
       };
       switch (event.key) {
         case "h":
@@ -133,9 +123,9 @@ export function useGlobalKeys(options: GlobalKeyOptions): void {
           clearPendingG();
           if (
             current.view === "abstract"
-            || (current.view === "text" && current.textMode === "markdown")
+            || (current.view === "text" && current.textMode === "plain")
           ) current.onScrollTo("end");
-          else if (current.view === "overview") current.onMove(Math.max(0, current.itemCount - 1));
+          else if (current.view === "overview") current.onMovePage(Math.max(1, current.pageCount));
           break;
         case "g":
           event.preventDefault();
@@ -143,9 +133,9 @@ export function useGlobalKeys(options: GlobalKeyOptions): void {
             clearPendingG();
             if (
               current.view === "abstract"
-              || (current.view === "text" && current.textMode === "markdown")
+              || (current.view === "text" && current.textMode === "plain")
             ) current.onScrollTo("start");
-            else if (current.view === "overview") current.onMove(0);
+            else if (current.view === "overview") current.onMovePage(1);
           } else {
             pendingG.current = window.setTimeout(() => {
               pendingG.current = null;
@@ -161,10 +151,7 @@ export function useGlobalKeys(options: GlobalKeyOptions): void {
           }
           break;
         case "d":
-          if (current.view === "overview") {
-            event.preventDefault();
-            current.onDigest();
-          } else if (current.view === "text" && current.textMode === "pdf") {
+          if (current.view === "text" && current.textMode === "pdf") {
             event.preventDefault();
             current.onToggleSpread();
           }
@@ -193,7 +180,7 @@ export function useGlobalKeys(options: GlobalKeyOptions): void {
           break;
         case "m":
           event.preventDefault();
-          current.onToggleMarkdown();
+          current.onTogglePlain();
           break;
         case "2":
           if (current.view === "text" && current.textMode === "pdf") {
@@ -216,19 +203,13 @@ export function useGlobalKeys(options: GlobalKeyOptions): void {
         case "H":
           if (current.view === "overview") {
             event.preventDefault();
-            current.onToggleAiHighlights();
+            current.onToggleModelHighlights();
           }
           break;
         case "U":
           if (current.view === "overview") {
             event.preventDefault();
             current.onToggleUserHighlights();
-          }
-          break;
-        case "O":
-          if (current.view === "overview" && current.onToggleOverviewMode !== undefined) {
-            event.preventDefault();
-            current.onToggleOverviewMode();
           }
           break;
         case "v":

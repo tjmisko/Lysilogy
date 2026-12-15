@@ -8,34 +8,28 @@ import { visiblePdfPage } from "../lib/pdfViewport";
 import { clipText } from "../lib/historyCapture";
 import { recordHistory } from "../hooks/useHistoryCapture";
 import type { ReadingIndex } from "../lib/readingIndex";
-import type { SectionCrop } from "../lib/sectionCrop";
 import "./PdfLinkHints.css";
 
 type Options = {
   url: string; page: number; document: PDFDocumentProxy | null; root: RefObject<HTMLElement | null>;
-  enabled: boolean; context: string; crops: Map<number, SectionCrop | null>; pageSubset?: number[];
-  loadIndex: () => Promise<ReadingIndex>; onPage: (page: number) => void; onOpenFullPaper?: (page: number) => void;
+  enabled: boolean; context: string;
+  loadIndex: () => Promise<ReadingIndex>; onPage: (page: number) => void;
 };
 type Session = { items: (PositionedLink & { code: string })[]; prefix: string; loading: boolean; message: string; focused: number };
-type Jump = { destination: PaperDestination; history: PaperDestination[] };
-// A section reader is replaced by the full-paper reader when following outside its crop.
-const pendingJumps = new Map<string, Jump>();
 const discovered = new WeakMap<ReadingIndex, PaperLink[]>();
 
-export function usePdfLinkHints({ url, page, document: pdf, root, enabled, context, crops, pageSubset, loadIndex, onPage, onOpenFullPaper }: Options) {
-  const [initial] = useState(() => pendingJumps.get(url));
-  const [landing, setLanding] = useState<PaperDestination | null>(initial?.destination ?? null);
+export function usePdfLinkHints({ url, page, document: pdf, root, enabled, context, loadIndex, onPage }: Options) {
+  const [landing, setLanding] = useState<PaperDestination | null>(null);
   const landingRef = useRef(landing);
   const [session, setSession] = useState<Session | null>(null);
   const [destinationBox, setDestinationBox] = useState<ReturnType<typeof projectRect>>(null);
-  const history = useRef<PaperDestination[]>(initial?.history ?? []);
+  const history = useRef<PaperDestination[]>([]);
   const generation = useRef(0);
   const active = useRef(false);
   const quit = useCallback(() => {
     if (!active.current) return false;
     active.current = false; ++generation.current; setSession(null); return true;
   }, []);
-  useEffect(() => { pendingJumps.delete(url); }, [url]);
   useLayoutEffect(() => { landingRef.current = landing; }, [landing]);
   const ownsPageJump = useCallback((number: number) => landingRef.current?.page === number, []);
   useLayoutEffect(() => {
@@ -46,21 +40,12 @@ export function usePdfLinkHints({ url, page, document: pdf, root, enabled, conte
 
   const navigate = useCallback((destination: PaperDestination) => {
     quit();
-    const crop = crops.get(destination.page);
-    if (pageSubset !== undefined && (!pageSubset.includes(destination.page) || crop == null || !crop.regions.some((region) =>
-      destination.rect.x_min >= region.x_min - 1 && destination.rect.x_max <= region.x_max + 1 && destination.rect.y_min >= region.y_min - 1 && destination.rect.y_max <= region.y_max + 1))) {
-      if (onOpenFullPaper !== undefined) {
-        pendingJumps.set(url, { destination, history: history.current });
-        onOpenFullPaper(destination.page);
-      }
-      return;
-    }
     setDestinationBox(null); setLanding({ ...destination }); onPage(destination.page);
-  }, [crops, onOpenFullPaper, onPage, pageSubset, quit, url]);
+  }, [onPage, quit]);
 
   const follow = (link: PaperLink) => {
     const target = "url" in link.destination ? link.destination.url : link.destination.page;
-    recordHistory({ kind: "link_followed", detail: { link: link.kind, label: clipText(link.label, 200), target } });
+    recordHistory({ kind: "link_followed", payload: { link: link.kind, label: clipText(link.label, 200), target } });
     if ("url" in link.destination) {
       window.open(link.destination.url, "_blank", "noopener,noreferrer"); quit(); return;
     }
@@ -101,9 +86,9 @@ export function usePdfLinkHints({ url, page, document: pdf, root, enabled, conte
         links = discovered.get(index) ?? discoverPaperLinks(index);
         discovered.set(index, links);
       }
-      const source = positionLinks(host, links.filter((link) => pages.includes(link.page)), index, crops);
+      const source = positionLinks(host, links.filter((link) => pages.includes(link.page)), index);
       const native = embedded.status === "fulfilled" ? embedded.value.flatMap((result) => result.status === "fulfilled" ? result.value : []) : [];
-      const nativePositions = positionLinks(host, native, null, crops);
+      const nativePositions = positionLinks(host, native, null);
       // An explicit PDF destination wins over inference at the same printed link.
       // Keep separate members of a grouped citation when one annotation covers the group.
       const merged = [...source];

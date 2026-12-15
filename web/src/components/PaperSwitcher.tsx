@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { PaperOverview } from "../types";
+import { bylineOf, type LibraryPaper } from "../lib/library";
+import type { CopyId } from "../types";
 
 type PaperSwitcherProps = {
-  papers: PaperOverview[];
-  selectedId: string | null;
+  papers: LibraryPaper[];
+  selectedId: CopyId | null;
   onClose: () => void;
-  onSelect: (id: string) => void;
+  onSelect: (id: CopyId) => void;
 };
 
-type Candidate = { paper: PaperOverview; score: number };
+type Candidate = { paper: LibraryPaper; score: number };
 
 function fuzzyScore(query: string, candidate: string): number | null {
   const needle = query.toLocaleLowerCase().replaceAll(/\s+/gu, "");
@@ -28,28 +29,28 @@ function fuzzyScore(query: string, candidate: string): number | null {
   return score - haystack.length / 200;
 }
 
-function searchableText(paper: PaperOverview): string {
-  return [paper.metadata.title, ...paper.metadata.authors, paper.metadata.year ?? ""].join(" ");
+function searchableText(paper: LibraryPaper): string {
+  return [paper.title, ...paper.authors, paper.year ?? ""].join(" ");
 }
 
 export function PaperSwitcher({ papers, selectedId, onClose, onSelect }: PaperSwitcherProps) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const [mappedOnly, setMappedOnly] = useState(false);
+  const [identifiedOnly, setIdentifiedOnly] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const candidates = useMemo(() => {
     const matches = papers.flatMap<Candidate>((paper) => {
-      if (mappedOnly && paper.status.state !== "ready") return [];
+      if (identifiedOnly && paper.work === null) return [];
       const score = fuzzyScore(query, searchableText(paper));
       return score === null ? [] : [{ paper, score }];
     });
     return matches.sort((left, right) => {
       if (query.length > 0 && left.score !== right.score) return right.score - left.score;
-      const readyDifference = Number(right.paper.status.state === "ready") - Number(left.paper.status.state === "ready");
-      return readyDifference || left.paper.metadata.title.localeCompare(right.paper.metadata.title);
+      const identifiedDifference = Number(right.paper.work !== null) - Number(left.paper.work !== null);
+      return identifiedDifference || left.paper.title.localeCompare(right.paper.title);
     });
-  }, [mappedOnly, papers, query]);
+  }, [identifiedOnly, papers, query]);
   const lastIndex = Math.max(0, candidates.length - 1);
   const activeIndex = Math.min(active, lastIndex);
 
@@ -64,7 +65,7 @@ export function PaperSwitcher({ papers, selectedId, onClose, onSelect }: PaperSw
   useEffect(() => {
     const choose = (): void => {
       const candidate = candidates[activeIndex];
-      if (candidate !== undefined) onSelect(candidate.paper.id);
+      if (candidate !== undefined) onSelect(candidate.paper.copy.id);
     };
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented) return;
@@ -124,33 +125,33 @@ export function PaperSwitcher({ papers, selectedId, onClose, onSelect }: PaperSw
           />
         </label>
         <div className="switcher-filter">
-          <button type="button" aria-pressed={mappedOnly} onClick={() => { setMappedOnly((value) => !value); setActive(0); }}>Mapped only</button>
+          <button type="button" aria-pressed={identifiedOnly} onClick={() => { setIdentifiedOnly((value) => !value); setActive(0); }}>Identified only</button>
           <span>{candidates.length} {candidates.length === 1 ? "paper" : "papers"}</span>
         </div>
         <div className="switcher-results" role="listbox">
           {candidates.map(({ paper }, index) => (
             <button
-              key={paper.id}
+              key={paper.copy.id}
               ref={(node) => {
                 itemRefs.current[index] = node;
               }}
               type="button"
               role="option"
-              aria-selected={paper.id === selectedId}
+              aria-selected={paper.copy.id === selectedId}
               className={index === activeIndex ? "is-active" : ""}
               onMouseEnter={() => setActive(index)}
-              onClick={() => onSelect(paper.id)}
+              onClick={() => onSelect(paper.copy.id)}
               tabIndex={-1}
             >
-              <span className={`status-pip status-${paper.status.state}`} />
+              <span className={`status-pip status-${paper.work === null ? "discovered" : "ready"}`} />
               <span>
-                <strong>{paper.metadata.title}</strong>
+                <strong>{paper.title}</strong>
                 <small>
-                  {paper.metadata.authors.join(", ") || "Unknown author"}
-                  {paper.metadata.year === null ? "" : ` · ${paper.metadata.year}`}
+                  {bylineOf(paper)}
+                  {paper.year === null ? "" : ` · ${paper.year}`}
                 </small>
               </span>
-              {paper.status.state === "ready" && <em>Mapped</em>}
+              {paper.readingStatus !== null && paper.readingStatus !== "unread" && <em>{paper.readingStatus === "read" ? "Read" : "Reading"}</em>}
             </button>
           ))}
           {candidates.length === 0 && <p>No article matches “{query}”.</p>}

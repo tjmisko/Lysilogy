@@ -5,12 +5,13 @@ import { ApiError } from "../lib/api";
 import { notesApi, type NoteDocument } from "../lib/notesApi";
 import { createNotesEditor } from "../lib/notesEditor";
 import type { VimrcStatus } from "../lib/notesVimrc";
+import type { CopyId } from "../types";
 import "./NotesPanel.css";
 
-type NotesPanelProps = { paperId: string; onClose: () => void; onFocusReader: () => void; onDirtyChange?: (dirty: boolean) => void };
+type NotesPanelProps = { copyId: CopyId; onClose: () => void; onFocusReader: () => void; onDirtyChange?: (dirty: boolean) => void };
 type NotesCloseDetail = { afterClose?: () => void };
 
-export function NotesPanel({ paperId, onClose, onFocusReader, onDirtyChange }: NotesPanelProps) {
+export function NotesPanel({ copyId, onClose, onFocusReader, onDirtyChange }: NotesPanelProps) {
   const panelRef = useRef<HTMLElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorView | null>(null);
@@ -78,8 +79,8 @@ export function NotesPanel({ paperId, onClose, onFocusReader, onDirtyChange }: N
     try {
       // Explicit :w! accepts the current disk revision. The following write
       // still checks it, so another edit during this request is not overwritten.
-      const revision = force ? (await notesApi.read(paperId)).revision : saved.revision;
-      const next = await notesApi.save(paperId, submitted, revision);
+      const revision = force ? (await notesApi.read(copyId)).revision : saved.revision;
+      const next = await notesApi.save(copyId, submitted, revision);
       savedRef.current = next;
       setConflict(false);
       setDiskVersion(null);
@@ -94,13 +95,13 @@ export function NotesPanel({ paperId, onClose, onFocusReader, onDirtyChange }: N
       savingRef.current = false;
       setSaving(false);
     }
-  }, [finishClose, paperId, reportDirty]);
+  }, [finishClose, copyId, reportDirty]);
   const saveRef = useRef(save);
   useEffect(() => { saveRef.current = save; }, [save]);
 
   useEffect(() => {
     const controller = new AbortController();
-    void notesApi.open(paperId, controller.signal).then((note) => {
+    void notesApi.open(copyId, controller.signal).then((note) => {
       if (controller.signal.aborted) return;
       savedRef.current = note;
       textRef.current = note.text;
@@ -111,7 +112,7 @@ export function NotesPanel({ paperId, onClose, onFocusReader, onDirtyChange }: N
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not open notes.");
     });
     return () => controller.abort();
-  }, [loadAttempt, paperId, reportDirty]);
+  }, [loadAttempt, copyId, reportDirty]);
 
   useEffect(() => {
     if (document === null || hostRef.current === null) return;
@@ -153,7 +154,7 @@ export function NotesPanel({ paperId, onClose, onFocusReader, onDirtyChange }: N
   }, [dirty]);
 
   const compare = async (): Promise<void> => {
-    try { setDiskVersion(await notesApi.read(paperId)); }
+    try { setDiskVersion(await notesApi.read(copyId)); }
     catch (reason: unknown) { setError(reason instanceof Error ? reason.message : "Could not reload notes."); }
   };
   const useDiskVersion = (): void => {

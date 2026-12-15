@@ -1,390 +1,196 @@
 import { useEffect, useState } from "react";
 
 import { api } from "../lib/api";
-import {
-  type EdgeWhy, edgeRelationLabel, edgeWhyByWork, engagementLabel, laterCitations, pathLabel, runSummary, whyHeading,
-} from "../lib/edgeLabels";
-import {
-  CONTEXT_PARTS,
-  basisCounts,
-  basisLabel,
-  downgradeText,
-  paperContext,
-  pipelineLabel,
-  readerWarnings,
-} from "../lib/readerOutput";
-import type { ContextClaim, ContextNote, ContextSource, PaperAnalysis, PaperContext, PaperEdgeLabels } from "../types";
-import { ReadAlongsideList } from "./ReadAlongsideList";
+import { paperOfWork, type LibraryPaper } from "../lib/library";
+import type { CopyDetail, CopyId, Paged, ReadingStatus, WorkCard, WorkDetail, WorkId } from "../types";
+import { PaperHeading } from "./PaperHeading";
+import "./AbstractView.css";
 
 type AbstractViewProps = {
-  analysis: PaperAnalysis;
-  /** The paper, for reading its citation labels from the graph; omit to use only the stored ones. */
-  paperId?: string | null;
-  abstractPage: number | null;
-  onOpenPage: (page: number) => void;
-  onOpenPaper: (paperId: string) => void;
+  copy: CopyDetail;
+  /** Null for a file whose work is unknown. */
+  work: WorkDetail | null;
+  /** Library papers, to open a cited or citing work that is in the library. */
+  papers: readonly LibraryPaper[];
+  onOpenCopy: (copy: CopyId) => void;
+  onReadingStatus: (status: ReadingStatus) => void;
   onContinue: () => void;
-  onRefresh?: (component: "abstract" | "context") => void;
-  refreshing?: "abstract" | "context" | "structure" | null;
 };
 
-function generationLabel(analysis: PaperAnalysis): string {
-  return analysis.provider === "heuristic" ? "Offline-generated" : "AI-generated";
+const PAGE = 25;
+const STATUSES: readonly ReadingStatus[] = ["unread", "reading", "read"];
+
+const IDENTIFICATION: Readonly<Record<string, string>> = {
+  doi: "by the DOI printed in the paper",
+  arxiv: "by the arXiv ID printed in the paper",
+  title_search: "by an OpenAlex title search",
+};
+
+function identifierLinks(work: WorkDetail): { label: string; value: string; href: string }[] {
+  const links: { label: string; value: string; href: string }[] = [];
+  if (work.ids.doi !== null) links.push({ label: "DOI", value: work.ids.doi, href: `https://doi.org/${work.ids.doi}` });
+  if (work.ids.arxiv !== null) links.push({ label: "arXiv", value: work.ids.arxiv, href: `https://arxiv.org/abs/${work.ids.arxiv}` });
+  if (work.ids.openalex !== null) links.push({ label: "OpenAlex", value: work.ids.openalex, href: `https://openalex.org/${work.ids.openalex}` });
+  return links;
 }
 
-function checkedAt(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.valueOf())) return "during analysis";
-  return `${date.toISOString().replace(/\.\d{3}Z$/u, "Z")} UTC`;
+function firstAuthor(card: WorkCard): string {
+  const first = card.authors[0]?.name;
+  if (first === undefined) return "Unknown author";
+  return card.author_count > 1 ? `${first} et al.` : first;
 }
 
-function sourceHost(value: string): string {
-  try {
-    return new URL(value).hostname.replace(/^www\./u, "");
-  } catch {
-    return "source link";
-  }
-}
+/** One page after another of a work's references or citing works, oldest first. */
+function CitationList({ work, direction, total, papers, onOpenCopy }: {
+  work: WorkId;
+  direction: "references" | "cited-by";
+  total: number;
+  papers: readonly LibraryPaper[];
+  onOpenCopy: (copy: CopyId) => void;
+}) {
+  const [loaded, setLoaded] = useState<{ work: WorkId; items: WorkCard[]; total: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const items = loaded?.work === work ? loaded.items : [];
 
-function validContext(analysis: PaperAnalysis): {
-  notes: ContextNote[];
-  sources: ContextSource[];
-} {
-  if (analysis.schema_version < 4 || (analysis.provider === "heuristic" && analysis.context_assessment == null)) {
-    return { notes: [], sources: [] };
-  }
-  const candidates = analysis.context_sources ?? [];
-  const sourceIds = new Set(candidates.map((source) => source.id));
-  const notes = (analysis.context_notes ?? []).filter(
-    (note) =>
-      note.source_ids.length > 0 && note.source_ids.every((sourceId) => sourceIds.has(sourceId)),
-  );
-  const citedIds = new Set(notes.flatMap((note) => note.source_ids));
-  return {
-    notes,
-    sources: candidates.filter((source) => citedIds.has(source.id)),
-  };
-}
-
-type CitedWork = { id: string; title: string; year: number | null; local_paper_id: string | null };
-
-/** Every work a dossier claim can cite, from the stored dossier first, then the reading list. */
-function claimWorks(context: PaperContext): Map<string, CitedWork> {
-  const works = new Map<string, CitedWork>();
-  for (const work of context.dossier?.works ?? []) {
-    works.set(work.id, {
-      id: work.id,
-      title: work.title ?? work.id,
-      year: work.year,
-      local_paper_id: work.local_paper_id,
+  useEffect(() => {
+    const controller = new AbortController();
+    const fetchPage = direction === "references" ? api.references : api.citedBy;
+    fetchPage(work, 0, PAGE, controller.signal).then((page: Paged<WorkCard>) => {
+      setLoaded({ work, items: page.items, total: page.total });
+    }).catch((reason: unknown) => {
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not load the citations.");
     });
+    return () => controller.abort();
+  }, [direction, work]);
+
+  const more = (): void => {
+    setLoading(true);
+    const fetchPage = direction === "references" ? api.references : api.citedBy;
+    fetchPage(work, items.length, PAGE).then((page) => {
+      setLoaded((current) => current === null || current.work !== work ? current
+        : { work, items: [...current.items, ...page.items], total: page.total });
+    }).catch((reason: unknown) => {
+      setError(reason instanceof Error ? reason.message : "Could not load more citations.");
+    }).finally(() => setLoading(false));
+  };
+
+  if (error !== null) return <p className="context-empty">{error}</p>;
+  if (total === 0) {
+    return <p className="context-empty">{direction === "references"
+      ? "OpenAlex lists no references for this work."
+      : "No citing works are in the graph."}</p>;
   }
-  for (const item of context.read_alongside) {
-    if (item.work_id != null && !works.has(item.work_id)) {
-      works.set(item.work_id, { id: item.work_id, title: item.title, year: item.year, local_paper_id: item.local_paper_id });
-    }
-  }
-  return works;
-}
-
-/** One edge's "why": the relation, the reason, and the quote it rests on. */
-export function EdgeWhyLine({ why, compact = false }: { why: EdgeWhy; compact?: boolean }) {
-  const engagement = engagementLabel(why.engagement);
-  return <div className="edge-why" data-relation={why.relation} data-path={why.path ?? "edge_labeler"} data-direction={why.direction}>
-    <p>
-      <span className="edge-why-heading">{whyHeading(why)}:</span>{" "}
-      <span className="edge-why-relation">{edgeRelationLabel(why.relation)}</span>
-      {why.reason !== "" && <> — {why.reason}</>}
-    </p>
-    {!compact && why.quote != null && why.quote !== "" && <blockquote className="edge-why-quote">“{why.quote}”</blockquote>}
-    <p className="edge-why-caption">
-      Citation graph label, {pathLabel(why.path)}
-      {why.reviewState === "accepted" ? ", accepted" : why.reviewState === "unreviewed" ? ", not yet reviewed" : ""}
-      {engagement !== null && ` · ${engagement}`}
-    </p>
-  </div>;
-}
-
-function ClaimList({ claims, context, whys, onOpenPage, onOpenPaper }: {
-  claims: ContextClaim[];
-  context: PaperContext;
-  whys: Map<string, EdgeWhy>;
-  onOpenPage: (page: number) => void;
-  onOpenPaper: (paperId: string) => void;
-}) {
-  const works = claimWorks(context);
-  return <ul className="context-claim-list">{claims.map((claim, index) => {
-    const label = basisLabel(claim.basis);
-    const downgrade = downgradeText(claim);
-    const cited = claim.basis === "dossier" ? claim.work_ids.map((id) => works.get(id)).filter((item) => item !== undefined) : [];
-    return <li className="context-claim" data-basis={claim.basis} key={`${claim.text}-${index}`}>
-      <span className={`context-basis basis-${claim.basis}`} title={label.long}>{label.short}</span>
-      <p>{claim.text}</p>
-      {claim.basis === "paper" && claim.evidence.map((quote, quoteIndex) => (
-        <blockquote className="context-claim-quote" key={quoteIndex}>
-          “{quote.quote}”{" "}
-          <button type="button" className="context-claim-page" onClick={() => onOpenPage(quote.page)}
-            aria-label={`Open PDF page ${quote.page}`}>p. {quote.page} ↗</button>
-        </blockquote>
-      ))}
-      {cited.length > 0 && <p className="context-claim-works">Graph record:{" "}
-        {cited.map((work, workIndex) => <span key={work.id}>
-          {workIndex > 0 && "; "}
-          {work.local_paper_id != null
-            ? <button type="button" className="context-claim-work" onClick={() => onOpenPaper(work.local_paper_id as string)}>{work.title}</button>
-            : <cite>{work.title}</cite>}
-          {work.year != null && ` (${work.year})`}
-        </span>)}
-      </p>}
-      {cited.map((work) => {
-        const why = whys.get(work.id);
-        return why === undefined ? null : <EdgeWhyLine key={`why-${work.id}`} why={why} compact />;
-      })}
-      {downgrade !== null && <p className="context-claim-downgrade">Shown as background: {downgrade}</p>}
-    </li>;
-  })}</ul>;
-}
-
-function PipelineChecks({ analysis }: { analysis: PaperAnalysis }) {
-  const warnings = readerWarnings(analysis);
-  const pipeline = pipelineLabel(analysis.pipeline_version);
-  const f1 = analysis.abstract_agreement?.token_f1;
-  if (warnings.length === 0 && pipeline === null && f1 == null) return null;
-  return <details className="pipeline-checks">
-    <summary>
-      {warnings.length === 0 ? "Pipeline checks passed" : `${warnings.length} pipeline ${warnings.length === 1 ? "check" : "checks"} flagged`}
-      {pipeline !== null && <span className="pipeline-version" title={analysis.pipeline_version ?? undefined}> · {pipeline}</span>}
-    </summary>
-    {warnings.length > 0 && <ul>{warnings.map((warning, index) => (
-      <li key={index} data-warning-kind={warning.kind}><code>{warning.field}</code> {warning.message}</li>
-    ))}</ul>}
-    {f1 != null && <p>The model’s abstract and the deterministic extraction agree at token F1 {f1.toFixed(2)}.</p>}
-  </details>;
-}
-
-/** How later papers in the graph cite this one: the "what happened after" evidence. */
-function LaterCitations({ labels, titles }: { labels: PaperEdgeLabels | null; titles: Map<string, string> }) {
-  const later = laterCitations(labels);
-  if (later.length === 0) return null;
-  return <section className="later-citations" aria-labelledby="later-citations-heading">
-    <header>
-      <span className="eyebrow">Citation graph</span>
-      <h2 id="later-citations-heading">How later papers cite it</h2>
-    </header>
-    <ol>{later.map((why) => <li key={why.workId} data-relation={why.relation}>
-      <strong>{titles.get(why.workId) ?? why.workId}</strong>
-      <EdgeWhyLine why={why} />
-    </li>)}</ol>
-  </section>;
-}
-
-function ContextNodeView({ context, labels, onOpenPage, onOpenPaper }: {
-  context: PaperContext;
-  labels: PaperEdgeLabels | null;
-  onOpenPage: (page: number) => void;
-  onOpenPaper: (paperId: string) => void;
-}) {
-  const counts = basisCounts(context);
-  const whys = edgeWhyByWork(context, labels);
-  const titles = new Map((labels?.incoming ?? []).map((edge) => [edge.work_id, edge.title ?? edge.work_id] as const));
-  const labelLine = runSummary(labels);
+  if (loaded?.work !== work) return <p className="context-empty">Loading…</p>;
   return <>
-    <section className="reading-context is-node" aria-label="Research history and subsequent influence">
-      {CONTEXT_PARTS.map(({ part, eyebrow, heading }) => {
-        const claims = context[part];
-        return <article className="reading-context-card" key={part} data-context-kind={part}>
-          <span className="eyebrow">{eyebrow}</span>
-          <h2>{heading}</h2>
-          {claims.length > 0
-            ? <ClaimList claims={claims} context={context} whys={whys} onOpenPage={onOpenPage} onOpenPaper={onOpenPaper} />
-            : <p className="context-empty">Nothing was written for this part.</p>}
-        </article>;
+    <ol className="citation-list">
+      {items.map((card) => {
+        const local = card.in_library ? paperOfWork(papers, card.id) : undefined;
+        return <li key={card.id} className={local === undefined ? "" : "is-local"}>
+          <span className="citation-year">{card.year ?? "n.d."}</span>
+          <span className="citation-body">
+            {local === undefined ? <strong>{card.title}</strong>
+              : <button type="button" className="citation-open" onClick={() => onOpenCopy(local.copy.id)}
+                title="Open this paper from the library">{card.title} ↗</button>}
+            <small>{firstAuthor(card)}{card.venue === null ? "" : ` · ${card.venue.name}`}
+              {card.cited_by_count === null ? "" : ` · cited by ${card.cited_by_count}`}</small>
+          </span>
+        </li>;
       })}
-    </section>
-    {context.reception_note != null && context.reception_note.trim() !== "" && (
-      <p className="context-reception-note"><strong>Not known:</strong> {context.reception_note}</p>
-    )}
-    <p className="context-provenance">
-      {counts.paper} from the paper · {counts.dossier} from the citation graph · {counts.background} unverified background
-      {labelLine !== null && <> · {labelLine}</>}
-    </p>
-    <ReadAlongsideList items={context.read_alongside} whys={whys} onOpenPaper={onOpenPaper} />
-    <LaterCitations labels={labels} titles={titles} />
+    </ol>
+    {items.length < loaded.total && <button type="button" className="citation-more" disabled={loading} onClick={more}>
+      {loading ? "Loading…" : `Show more (${loaded.total - items.length} left)`}
+    </button>}
   </>;
 }
 
-/** The citation labels around a paper, read from the graph; `null` until loaded or when unavailable. */
-function usePaperEdgeLabels(paperId: string | null | undefined): PaperEdgeLabels | null {
-  const [loaded, setLoaded] = useState<{ paperId: string; labels: PaperEdgeLabels } | null>(null);
-  useEffect(() => {
-    if (paperId == null) return;
-    const controller = new AbortController();
-    api.paperEdgeLabels(paperId, controller.signal)
-      .then((labels) => setLoaded({ paperId, labels }))
-      // Labels are an addition to the page: without a graph or on an older server the page reads as before.
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [paperId]);
-  return loaded !== null && loaded.paperId === paperId ? loaded.labels : null;
+/** The Abstract view: who wrote the paper, where it appeared, what it says and how it is cited. */
+export function AbstractView({ copy, work, papers, onOpenCopy, onReadingStatus, onContinue }: AbstractViewProps) {
+  if (work === null) {
+    return <section className="abstract-view" aria-label="Paper record">
+      <PaperHeading title={copy.pdf_title ?? copy.path} authors={copy.pdf_author === null ? [] : [copy.pdf_author]} year={null} />
+      <article className="authored-abstract">
+        <header><div><span className="eyebrow">Not identified</span><h2>No OpenAlex record</h2></div></header>
+        <p className="missing-abstract">
+          Ingest matched no OpenAlex record to this file, so it has no authors, venue, abstract or citations.
+          The title and author above come from the PDF's own metadata.
+        </p>
+      </article>
+      <CopyFacts copy={copy} />
+      <Continuation onContinue={onContinue} />
+    </section>;
+  }
+
+  const status = work.reading_state?.status ?? "unread";
+  return <section className="abstract-view" aria-label="Paper abstract and record">
+    <PaperHeading title={work.title} authors={work.authors.map((author) => author.name)} year={work.year} />
+
+    <article className="work-record" aria-label="Record">
+      <dl>
+        {work.venue !== null && <div><dt>Venue</dt><dd>{work.venue.name}
+          {work.venue.publisher !== null && <small> · {work.venue.publisher}</small>}</dd></div>}
+        {work.kind !== null && <div><dt>Type</dt><dd>{work.kind.replaceAll("-", " ")}</dd></div>}
+        {work.cited_by_count !== null && <div><dt>Cited by</dt><dd>{work.cited_by_count.toLocaleString()}
+          <small> in OpenAlex · {work.cited_by_in_graph} in the graph</small></dd></div>}
+        {identifierLinks(work).map((link) => <div key={link.label}><dt>{link.label}</dt>
+          <dd><a href={link.href} target="_blank" rel="noreferrer">{link.value}</a></dd></div>)}
+      </dl>
+      <div className="reading-status" role="group" aria-label="Reading status">
+        {STATUSES.map((value) => <button key={value} type="button" aria-pressed={status === value}
+          onClick={() => onReadingStatus(value)}>{value}</button>)}
+      </div>
+    </article>
+
+    {work.topics.length > 0 && <ul className="work-topics" aria-label="OpenAlex topics">
+      {work.topics.map((topic) => <li key={topic.topic} title={`OpenAlex score ${topic.score.toFixed(2)}`}>{topic.name}</li>)}
+    </ul>}
+
+    <article className="authored-abstract">
+      <header><div><span className="eyebrow">From OpenAlex</span><h2>Abstract</h2></div></header>
+      {work.abstract === null
+        ? <p className="missing-abstract">OpenAlex has no abstract for this work. Open the Text view to read the paper's own.</p>
+        : <p>{work.abstract}</p>}
+    </article>
+
+    <p className="model-fields-absent">
+      Glance fields (thesis, paper type, headline result and a read, skim or glance judgment) are not generated yet.
+    </p>
+
+    <section className="reading-context" aria-label="Citations">
+      <article className="reading-context-card">
+        <span className="eyebrow">Before the paper</span>
+        <h2>References <small>{work.references_in_graph}</small></h2>
+        <CitationList work={work.id} direction="references" total={work.references_in_graph} papers={papers} onOpenCopy={onOpenCopy} />
+      </article>
+      <article className="reading-context-card">
+        <span className="eyebrow">After the paper</span>
+        <h2>Cited by <small>{work.cited_by_in_graph}</small></h2>
+        <CitationList work={work.id} direction="cited-by" total={work.cited_by_in_graph} papers={papers} onOpenCopy={onOpenCopy} />
+      </article>
+    </section>
+
+    <CopyFacts copy={copy} />
+    <Continuation onContinue={onContinue} />
+  </section>;
 }
 
-export function AbstractView({
-  analysis,
-  paperId = null,
-  abstractPage,
-  onOpenPage,
-  onOpenPaper,
-  onContinue,
-  onRefresh,
-  refreshing = null,
-}: AbstractViewProps) {
-  const node = paperContext(analysis);
-  const labels = usePaperEdgeLabels(paperId);
-  const leadWhys = edgeWhyByWork(node, labels);
-  const context = validContext(analysis);
-  const sourceNumbers = new Map(
-    context.sources.map((source, index) => [source.id, index + 1] as const),
-  );
-  const sourceById = new Map(context.sources.map((source) => [source.id, source] as const));
-  const hasSources = context.notes.length > 0 && context.sources.length > 0;
-  const legacyNotes = context.notes.filter((note) => note.kind == null || note.kind === "legacy");
-  const assessment = analysis.context_assessment;
-  const renderNotes = (notes: ContextNote[]) => <ul className="context-note-list">{notes.map((note, index) => (
-    <li className="context-note-text" key={`${note.text}-${index}`}>
-      {note.text}{" "}
-      <span className="context-note-citations" aria-label="Supporting sources">
-        {note.source_ids.map((id) => {
-          const source = sourceById.get(id);
-          return source == null ? null : <a key={id} href={source.url} target="_blank" rel="noreferrer"
-            aria-label={`Source ${sourceNumbers.get(id)}: ${source.title}`}>[{sourceNumbers.get(id)}]</a>;
-        })}
-      </span>
-    </li>
-  ))}</ul>;
+function CopyFacts({ copy }: { copy: CopyDetail }) {
+  return <p className="copy-facts">
+    <span>{copy.path}</span>
+    <span>{copy.format.toUpperCase()}{copy.page_count === null ? "" : ` · ${copy.page_count} pages`}{copy.version === "unknown" ? "" : ` · ${copy.version}`}</span>
+    {copy.identified_by !== null && copy.identified_by !== "unidentified" && <span>Identified {IDENTIFICATION[copy.identified_by]}</span>}
+    {copy.extract_error !== null && <span className="copy-facts-error">No text: {copy.extract_error}</span>}
+  </p>;
+}
 
-  return (
-    <section className="abstract-view" aria-label="Paper abstract and orientation">
-      <article className="abstract-tldr">
-        <span className="eyebrow">{generationLabel(analysis)} · one-sentence TL;DR</span>
-        <p>{analysis.thesis}</p>
-      </article>
-
-      {node !== null && node.lead.length > 0 && (
-        <article className="why-it-matters" aria-labelledby="why-it-matters-heading">
-          <span className="eyebrow">Surrounding context</span>
-          <h2 id="why-it-matters-heading">Why it matters</h2>
-          <ClaimList claims={node.lead} context={node} whys={leadWhys} onOpenPage={onOpenPage} onOpenPaper={onOpenPaper} />
-        </article>
-      )}
-
-      <article className="authored-abstract">
-        <header>
-          <div>
-            <h2>Abstract</h2>
-          </div>
-          {onRefresh != null && <button type="button" disabled={refreshing !== null}
-            onClick={() => onRefresh("abstract")}>{refreshing === "abstract" ? "Checking abstract…" : "Refresh abstract"}</button>}
-          {abstractPage !== null && (
-            <button type="button" onClick={() => onOpenPage(abstractPage)}>
-              PDF page {abstractPage} ↗
-            </button>
-          )}
-        </header>
-        {analysis.author_abstract == null ? (
-          <p className="missing-abstract">
-            {analysis.abstract_extraction?.status === "needs_review"
-              ? "The abstract’s boundaries or text could not be verified. Open the source to read it."
-              : analysis.abstract_extraction?.status === "needs_ocr"
-                ? "This paper needs text recognition before its abstract can be extracted."
-                : "No authored abstract was identified in the extracted paper."}
-          </p>
-        ) : (
-          <p>{analysis.author_abstract}</p>
-        )}
-      </article>
-
-      {node !== null ? <ContextNodeView context={node} labels={labels} onOpenPage={onOpenPage} onOpenPaper={onOpenPaper} />
-        : <section className="reading-context" aria-label="Research history and subsequent influence">
-        {(["before", "after"] as const).map((kind) => {
-          const notes = context.notes.filter((note) => note.kind === kind);
-          return <article className="reading-context-card" key={kind} data-context-kind={kind}>
-            <span className="eyebrow">{kind === "before" ? "Before the paper" : "After the paper"}</span>
-            <h2>{kind === "before" ? "The problem it entered" : "What followed"}</h2>
-            {notes.length > 0 ? renderNotes(notes) : <p className="context-empty">
-              {assessment == null ? "Research this paper’s history to add cited context."
-                : kind === "before" ? "No account of prior research passed the evidence checks."
-                  : "No subsequent influence was established by the inspected sources."}
-            </p>}
-          </article>;
-        })}
-      </section>}
-      {legacyNotes.length > 0 && <article className="reading-context-card legacy-context">
-        <span className="eyebrow">Earlier context</span>
-        {renderNotes(legacyNotes)}
-      </article>}
-      {assessment != null && <details className="context-assessment">
-        <summary>Evidence checks · {assessment.metrics.published_claims} claims shown</summary>
-        <dl>
-          <div><dt>Claims with citations</dt><dd>{assessment.metrics.cited_claims} / {assessment.metrics.proposed_claims || "—"}</dd></div>
-          <div><dt>Citation links supported on review</dt><dd>{assessment.metrics.supported_links} / {assessment.metrics.proposed_links || "—"}</dd></div>
-          <div><dt>Claims fully supported on review</dt><dd>{assessment.metrics.fully_supported_claims} / {assessment.metrics.proposed_claims || "—"}</dd></div>
-          <div><dt>Claims without a complete review</dt><dd>{assessment.metrics.unassessed_claims}</dd></div>
-        </dl>
-        <p>A separate AI review checks cited passages, chronology, and usefulness. These counts describe its assessment; open the sources to inspect the evidence.</p>
-        {assessment.evidence_gaps.length > 0 && <ul>{assessment.evidence_gaps.map((gap, index) => <li key={index}>{gap}</li>)}</ul>}
-      </details>}
-
-      {hasSources && (
-        <section className="context-sources" aria-labelledby="context-sources-heading">
-          <header>
-            <div>
-              <span className="eyebrow">Evidence trail</span>
-              <h2 id="context-sources-heading">Sources</h2>
-            </div>
-            <span>{context.sources.length} checked</span>
-          </header>
-          <ol>
-            {context.sources.map((source, index) => (
-              <li className="context-source" key={source.id}>
-                <span className="context-source-number">[{index + 1}]</span>
-                <div>
-                  <a className="context-source-title" href={source.url} rel="noreferrer" target="_blank">
-                    {source.title} ↗
-                  </a>
-                  <p className="context-source-record">
-                    {source.authors.length > 0 ? source.authors.join(", ") : "Author unknown"}
-                    {source.year == null ? "" : ` · ${source.year}`} · {sourceHost(source.url)}
-                  </p>
-                  <p className="context-source-support">
-                    <strong>Used for:</strong> {source.supports}
-                  </p>
-                  {source.excerpt != null && <blockquote className="context-source-excerpt">
-                    “{source.excerpt}” {source.location != null && <cite>— {source.location}</cite>}
-                  </blockquote>}
-                  <span className="context-source-check">Link checked {checkedAt(source.verified_at)}</span>
-                </div>
-              </li>
-            ))}
-          </ol>
-          <p className="context-verification-scope">
-            Lysilogy resolved every redirect, rejected non-public destinations, and required an
-            HTTP success response. That verifies link reachability at the recorded time—not that
-            the source semantically proves the note. Open the exact record to inspect the evidence.
-          </p>
-        </section>
-      )}
-
-      <PipelineChecks analysis={analysis} />
-
-      <footer className="view-continuation">
-        <div>
-          <span className="eyebrow">Next level</span>
-          <strong>See how the argument is built.</strong>
-        </div>
-        <button type="button" onClick={onContinue}>
-          Continue to overview <span>02 →</span>
-        </button>
-      </footer>
-    </section>
-  );
+function Continuation({ onContinue }: { onContinue: () => void }) {
+  return <footer className="view-continuation">
+    <div>
+      <span className="eyebrow">Next level</span>
+      <strong>See the paper's pages.</strong>
+    </div>
+    <button type="button" onClick={onContinue}>
+      Continue to overview <span>02 →</span>
+    </button>
+  </footer>;
 }

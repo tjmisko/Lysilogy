@@ -15,8 +15,6 @@ export const QUEUE_CAP = 2000;
 export const BATCH_MAX = 200;
 /** A Work panel counts as inspected after this long. */
 export const INSPECT_MIN_MS = 2000;
-/** The reading position is saved at most this often. */
-export const POSITION_DEBOUNCE_MS = 2000;
 export const STORAGE_KEY = "lysilogy.history.queue";
 
 export type QueueStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -33,15 +31,15 @@ export type HistoryEnvironment = {
   beacon: (events: HistoryEventInput[]) => boolean;
 };
 
-function keyOf(event: { session_id: string; client_seq: number }): string {
-  return `${event.session_id}#${event.client_seq}`;
+function keyOf(event: { session: string; client_seq: number }): string {
+  return `${event.session}#${event.client_seq}`;
 }
 
 function isStoredEvent(value: unknown): value is HistoryEventInput {
   if (typeof value !== "object" || value === null) return false;
   const event = value as Record<string, unknown>;
-  return typeof event.session_id === "string" && typeof event.client_seq === "number"
-    && Number.isInteger(event.client_seq) && typeof event.kind === "string" && typeof event.occurred_at === "string";
+  return typeof event.session === "string" && typeof event.client_seq === "number"
+    && Number.isInteger(event.client_seq) && typeof event.kind === "string" && typeof event.at === "string";
 }
 
 /** Drop repeated (session, seq) pairs, keeping the first, then the oldest beyond the cap. */
@@ -76,14 +74,6 @@ export class HistoryQueue {
     return this.events.length;
   }
 
-  /** Give the waiting events of `paperId` that lack a Work the Work `workId`. */
-  attachWork(paperId: string, workId: string): void {
-    const waiting = (event: HistoryEventInput): boolean => event.paper_id === paperId && event.work_id === undefined;
-    if (!this.events.some(waiting)) return;
-    this.events = this.events.map((event) => (waiting(event) ? { ...event, work_id: workId } : event));
-    this.save();
-  }
-
   /** A copy of the waiting events, oldest first. */
   snapshot(): HistoryEventInput[] {
     return [...this.events];
@@ -93,8 +83,8 @@ export class HistoryQueue {
   record(draft: HistoryEventDraft): HistoryEventInput {
     const event: HistoryEventInput = {
       ...draft,
-      occurred_at: new Date(this.env.now()).toISOString(),
-      session_id: this.sessionId,
+      at: new Date(this.env.now()).toISOString(),
+      session: this.sessionId,
       client_seq: this.seq,
     };
     this.seq += 1;
@@ -266,14 +256,14 @@ export class PaperVisit {
   private readonly queue: HistoryQueue;
   private readonly env: Pick<HistoryEnvironment, "now">;
   private readonly tracker: DwellTracker;
-  private readonly base: Pick<HistoryEventDraft, "paper_id" | "work_id">;
+  private readonly base: Pick<HistoryEventDraft, "copy" | "work">;
   private readonly pages = new Set<number>();
   private ended = false;
 
   constructor(
     queue: HistoryQueue,
     env: Pick<HistoryEnvironment, "now">,
-    base: Pick<HistoryEventDraft, "paper_id" | "work_id">,
+    base: Pick<HistoryEventDraft, "copy" | "work">,
   ) {
     this.queue = queue;
     this.env = env;
@@ -304,7 +294,7 @@ export class PaperVisit {
     if (this.ended || !Number.isInteger(page) || page < 1 || this.pages.has(page)) return false;
     this.pages.add(page);
     this.input();
-    this.queue.record({ ...this.base, kind: "page_reached", detail: { page } });
+    this.queue.record({ ...this.base, kind: "page_reached", page });
     return true;
   }
 
@@ -321,51 +311,6 @@ export class PaperVisit {
 /** Whether a Work panel open for `openMs` counts as `work_inspected`. */
 export function isInspection(openMs: number): boolean {
   return openMs >= INSPECT_MIN_MS;
-}
-
-export type Timers = {
-  setTimeout: (callback: () => void, ms: number) => unknown;
-  clearTimeout: (handle: unknown) => void;
-};
-
-/**
- * Trailing debounce for position saves: the latest value is saved `delayMs` after the last
- * call. `flushNow` saves a waiting value at once (page leave); `cancel` drops it.
- */
-export class Debouncer<T> {
-  private handle: unknown = null;
-  private waiting: { value: T } | null = null;
-  private readonly save: (value: T) => void;
-  private readonly timers: Timers;
-  private readonly delayMs: number;
-
-  constructor(save: (value: T) => void, timers: Timers, delayMs = POSITION_DEBOUNCE_MS) {
-    this.save = save;
-    this.timers = timers;
-    this.delayMs = delayMs;
-  }
-
-  push(value: T): void {
-    this.waiting = { value };
-    if (this.handle !== null) this.timers.clearTimeout(this.handle);
-    this.handle = this.timers.setTimeout(() => {
-      this.flushNow();
-    }, this.delayMs);
-  }
-
-  flushNow(): void {
-    if (this.handle !== null) this.timers.clearTimeout(this.handle);
-    this.handle = null;
-    const waiting = this.waiting;
-    this.waiting = null;
-    if (waiting !== null) this.save(waiting.value);
-  }
-
-  cancel(): void {
-    if (this.handle !== null) this.timers.clearTimeout(this.handle);
-    this.handle = null;
-    this.waiting = null;
-  }
 }
 
 type UuidSource = { randomUUID?: () => string; getRandomValues: (bytes: Uint8Array) => Uint8Array };

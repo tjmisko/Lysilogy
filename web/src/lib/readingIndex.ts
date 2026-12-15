@@ -2,7 +2,8 @@ import type { TextRect } from "../types";
 
 export type TextSpan = { start: number; end: number };
 export type SourceSelection = TextSpan & { spans?: TextSpan[] };
-export type ReadingToken = TextSpan & { text: string; page: number; rects: TextRect[]; provenance: "native" | "ocr"; atomic?: boolean };
+/** A word of the copy; `word` is its copy-wide index (absent on gaps and projected tokens). */
+export type ReadingToken = TextSpan & { text: string; page: number; rects: TextRect[]; provenance: "native" | "ocr"; atomic?: boolean; word?: number };
 export type ReadingPage = TextSpan & { number: number; width: number; height: number; provenance: "native" | "ocr" | "unavailable"; confidence: number | null };
 export type ReadingIndex = {
   schema_version: number;
@@ -13,10 +14,6 @@ export type ReadingIndex = {
   figures: { spans?: TextSpan[]; kind?: string; id: string; label: string; page: number; caption: string; start: number; end: number; rect: TextRect | null; region_source?: "detector" | "caption_fallback"; confidence: string; references: (TextSpan & { page: number; rects: TextRect[] })[] }[];
   gaps: { page: number; reason: string }[];
 };
-
-export function readingIndexUrl(sourceUrl: string): string {
-  return sourceUrl.replace(/\/source(?:\?.*)?$/u, "/reading-index");
-}
 
 export function selectionSpans(selection: SourceSelection): TextSpan[] {
   return selection.spans?.length ? selection.spans : [{ start: selection.start, end: selection.end }];

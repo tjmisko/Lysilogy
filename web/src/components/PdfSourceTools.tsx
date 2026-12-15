@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import type { SectionCrop } from "../lib/sectionCrop";
+import type { CopyId, Highlight } from "../types";
 import { nearestToken, objectAt, selectionSpans, selectionText, selectionWithinSpan, skipSelectionGap, sourceSpaceAt, tokensInSpan, type ReadingIndex, type SourceSelection, type TextSpan } from "../lib/readingIndex";
-import { loadReadingIndex, peekReadingIndex } from "../lib/readingIndexCache";
-import { locatePassage } from "../lib/passageFocus";
+import { loadCopyIndex, peekCopyIndex } from "../lib/copyIndex";
+import { highlightSpan, overlappingHighlights, selectionWords, type WordRange } from "../lib/pageIndex";
 import type { RegexResult } from "../lib/regexSearch";
 import { inclusiveSourceSpan, moveSourceCursor, moveSourceLine, sourceCursor, sourceGrapheme } from "../lib/sourceMotions";
 import { resolveSourceMarks, type SourceMark } from "../lib/sourceGeometry";
@@ -13,35 +13,27 @@ import { recordHistory } from "../hooks/useHistoryCapture";
 import "./PdfSourceTools.css";
 
 export type { SourceMark } from "../lib/sourceGeometry";
-/** A stored sentence to land on once the reading index loads. A new nonce re-triggers it. */
-export type SourceFocus = { page: number; start: number; end: number; passage: string; nonce: number };
 type Options = {
   url: string;
+  copy: CopyId;
+  /** The copy's highlights, drawn under the reader's own marks. */
+  highlights: readonly Highlight[];
   page: number;
   root: RefObject<HTMLElement | null>;
-  pageSubset?: number[];
-  crops: Map<number, SectionCrop | null>;
   markPages: number[];
   prefetchReady: boolean;
   onPage: (page: number) => void;
-  onOpenFullPaper?: (page: number) => void;
-  onClarify: (text: string, page: number) => void;
-  onSave: (text: string, page: number) => void;
-  focus?: SourceFocus;
+  /** Create a highlight over `range`, or delete the reader's highlights it overlaps. */
+  onToggleHighlight: (range: WordRange) => void;
 };
-type Resume = { query: string; matches: TextSpan[]; cursor: number; current: number };
-const resumes = new Map<string, Resume>();
-/** Focus requests are consumed once, even if the reader remounts while the request is still held. */
-let lastHandledFocus = 0;
 
-export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPages, prefetchReady, onPage, onOpenFullPaper, onClarify, onSave, focus }: Options) {
-  const [resume] = useState(() => resumes.get(url));
-  const [index, setIndex] = useState<ReadingIndex | null>(() => peekReadingIndex(url));
+export function usePdfSourceTools({ url, copy: copyId, highlights, page, root, markPages, prefetchReady, onPage, onToggleHighlight }: Options) {
+  const [index, setIndex] = useState<ReadingIndex | null>(() => peekCopyIndex(copyId));
   const [searchOpen, setSearchOpen] = useState(false);
-  const [query, setQuery] = useState(resume?.query ?? "");
-  const [matches, setMatches] = useState<TextSpan[]>(resume?.matches ?? []);
-  const [current, setCurrent] = useState(resume?.current ?? 0);
-  const [cursor, setCursor] = useState<number | null>(resume?.cursor ?? null);
+  const [query, setQuery] = useState("");
+  const [matches, setMatches] = useState<TextSpan[]>([]);
+  const [current, setCurrent] = useState(0);
+  const [cursor, setCursor] = useState<number | null>(null);
   const [visual, setVisual] = useState<SourceSelection | null>(null);
   const [cursorMode, setCursorMode] = useState(false);
   const [cursorLoading, setCursorLoading] = useState(false);
@@ -57,7 +49,6 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [outside, setOutside] = useState<TextSpan | null>(null);
   const [manualCopy, setManualCopy] = useState<string | null>(null);
   const [jump, setJump] = useState(0);
   const anchor = useRef<number | null>(null);
@@ -73,36 +64,25 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
   const mounted = useRef(true);
 
   useEffect(() => {
-    resumes.delete(url);
     mounted.current = true;
     return () => { mounted.current = false; worker.current?.terminate(); if (deadline.current !== null) clearTimeout(deadline.current); };
   }, [url]);
   useEffect(() => { if (searchOpen) { input.current?.focus(); input.current?.select(); } }, [searchOpen]);
 
-  const loadIndex = useCallback(async (priority: "background" | "interactive" = "interactive") => {
+  const loadIndex = useCallback(async () => {
     if (readyIndex.current !== null) return readyIndex.current;
     if (request.current !== null) return request.current;
-    // Revalidate once per opened reader, including when parsed data is already
-    // in memory. All readers share the request; unmounting never cancels it.
-    request.current = loadReadingIndex(url, { priority, revalidate: true }).then((data) => {
+    // All readers share the load; unmounting never cancels it.
+    request.current = loadCopyIndex(copyId).then((data) => {
       if (mounted.current) { readyIndex.current = data; setIndex(data); }
       return data;
     }).finally(() => { request.current = null; });
     return request.current;
-  }, [url]);
-
-  /** Revalidate an index already in use, e.g. once better figure regions exist.
-   * Cursor and Visual modes keep their index until they close. */
-  const refreshIndex = useCallback(() => {
-    if (readyIndex.current === null || cursorMode || visual !== null) return;
-    void loadReadingIndex(url, { priority: "background", revalidate: true }).then((data) => {
-      if (mounted.current && data !== readyIndex.current) { readyIndex.current = data; setIndex(data); }
-    }).catch(() => { /* The current index stays in use. */ });
-  }, [cursorMode, url, visual]);
+  }, [copyId]);
 
   useEffect(() => {
     if (!prefetchReady) return;
-    const warm = () => { void loadIndex("background").catch(() => { /* Search can retry; background work stays quiet. */ }); };
+    const warm = () => { void loadIndex().catch(() => { /* Search can retry; background work stays quiet. */ }); };
     // Let PDF loading and the first paint get ahead of optional source work.
     const idle: { requestIdleCallback?: (callback: () => void, options: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void } = window;
     if (idle.requestIdleCallback !== undefined) {
@@ -113,16 +93,6 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     return () => window.clearTimeout(handle);
   }, [loadIndex, prefetchReady]);
 
-  const inside = useCallback((data: ReadingIndex, span: SourceSelection) => {
-    if (pageSubset === undefined) return true;
-    const tokens = tokensInSpan(data, span);
-    if (tokens.length === 0) {
-      const space = sourceSpaceAt(data, span.start);
-      if (space !== null && span.end <= space.end) tokens.push(space);
-    }
-    return tokens.length > 0 && tokens.every((token) => pageSubset.includes(token.page) && token.rects.every((rect) =>
-      crops.get(token.page)?.regions.some((region) => rect.x_min >= region.x_min - 1 && rect.x_max <= region.x_max + 1 && rect.y_min >= region.y_min - 1 && rect.y_max <= region.y_max + 1)));
-  }, [crops, pageSubset]);
 
   const toggleCursor = useCallback(() => {
     const revision = ++cursorGeneration.current;
@@ -138,9 +108,8 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
       const currentPage = host == null ? page : visiblePdfPage(host) ?? page;
       const doc = cursorDocument(data);
       const existing = cursor === null ? null : cursorGrapheme(doc, virtualCursor(doc, cursor));
-      const token = data.tokens.find((token) => token.page === currentPage && inside(data, token))
-        ?? data.tokens.find((token) => inside(data, token));
-      const at = existing !== null && inside(data, existing) ? existing.start : token?.start;
+      const token = data.tokens.find((token) => token.page === currentPage) ?? data.tokens[0];
+      const at = existing !== null ? existing.start : token?.start;
       if (at === undefined) { setCursorMode(false); setError("No indexed text is available in this view."); return; }
       window.getSelection()?.removeAllRanges();
       const position = originalCursor(doc, virtualCursor(doc, at));
@@ -149,11 +118,9 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     }).catch((reason: unknown) => {
       if (mounted.current && revision === cursorGeneration.current) { setCursorMode(false); setError(reason instanceof Error ? reason.message : "Could not start Cursor mode"); }
     }).finally(() => { if (mounted.current && revision === cursorGeneration.current) setCursorLoading(false); });
-  }, [cursor, cursorMode, inside, loadIndex, onPage, page, root]);
+  }, [cursor, cursorMode, loadIndex, onPage, page, root]);
 
   const land = useCallback((data: ReadingIndex, span: TextSpan) => {
-    if (!inside(data, span)) { setOutside(span); return; }
-    setOutside(null);
     const token = tokensInSpan(data, span)[0];
     if (token !== undefined) onPage(token.page);
     const doc = cursorDocument(data);
@@ -161,22 +128,7 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     setCursor(span.start);
     preferredColumn.current = null; setYankPending(false);
     setJump((value) => value + 1);
-  }, [cursorMode, inside, onPage]);
-
-  // Land on a stored sentence (for example from an edge label) the way a search match lands.
-  useEffect(() => {
-    if (focus === undefined || focus.nonce <= lastHandledFocus) return;
-    void loadIndex().then((data) => {
-      if (!mounted.current) return;
-      lastHandledFocus = Math.max(lastHandledFocus, focus.nonce);
-      const span = locatePassage(data.text, focus.start, focus.end, focus.passage);
-      if (span === null) { setError("Could not find that sentence in this paper's text."); return; }
-      setError(""); setMessage(""); setVisual(null); setPendingObject(null); setYankPending(false);
-      setMatches([span]); setCurrent(0); land(data, span);
-    }).catch((reason: unknown) => {
-      if (mounted.current) setError(reason instanceof Error ? reason.message : "Source indexing failed");
-    });
-  }, [focus, land, loadIndex]);
+  }, [cursorMode, onPage]);
 
   const submit = useCallback((pattern: string) => {
     const nextGeneration = ++generation.current;
@@ -186,7 +138,7 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     setError(""); setMessage(""); setVisual(null); setPendingObject(null); setYankPending(false);
     if (pattern.length === 0) { setMatches([]); setBusy(false); return; }
     if (pattern.length > 2000) { setError("Keep the pattern below 2,000 characters."); return; }
-    recordHistory({ kind: "search_run", detail: { query: clipText(pattern) } });
+    recordHistory({ kind: "search_run", payload: { query: clipText(pattern) } });
     setBusy(true);
     void loadIndex().then((data) => {
       if (!mounted.current || generation.current !== nextGeneration) return;
@@ -225,11 +177,10 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     if (pendingObject !== null) { setPendingObject(null); return true; }
     if (visual !== null) { setVisual(null); return true; }
     if (searchOpen || busy) { ++generation.current; worker.current?.terminate(); setBusy(false); setSearchOpen(false); root.current?.focus(); return true; }
-    if (outside !== null) { setOutside(null); return true; }
     if (matches.length > 0 || message || error) { setMatches([]); setMessage(""); setError(""); return true; }
     if (cursorMode) { ++cursorGeneration.current; setCursorMode(false); setCursorLoading(false); return true; }
     return false;
-  }, [busy, cursorMode, error, manualCopy, matches.length, message, outside, pendingObject, root, searchOpen, visual, yankPending]);
+  }, [busy, cursorMode, error, manualCopy, matches.length, message, pendingObject, root, searchOpen, visual, yankPending]);
 
   const copy = useCallback((selection: SourceSelection, linewise = false, wholeBlock = false) => {
     if (index === null) return;
@@ -243,6 +194,14 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     });
   }, [cursorDoc, cursorMode, index, textBlock, url]);
   const yank = useCallback(() => { if (visual !== null) copy(visual); }, [copy, visual]);
+  /** `m` in Visual mode: highlight the selection, or remove the highlights it overlaps. */
+  const mark = useCallback(() => {
+    if (index === null || visual === null) return;
+    const range = selectionWords(index, visual);
+    if (range === null) { setError("The selection holds no extracted words to highlight."); return; }
+    onToggleHighlight(range);
+    setVisual(null); setPendingObject(null);
+  }, [index, onToggleHighlight, visual]);
 
   const moveCursorKey = useCallback((event: KeyboardEvent): boolean => {
     if (!cursorMode) return false;
@@ -252,7 +211,7 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     const atomicMove = visual === null && !yankPending && (halfPage || ["j", "k", "ArrowDown", "ArrowUp", "G"].includes(event.key));
     const doc = atomicMove ? cursorDoc : textDoc ?? cursorDoc;
     const at = virtualCursor(doc, cursor), line = cursorLine(doc, at);
-    const navigable = pageSubset === undefined ? doc.lines : doc.lines.filter(line => inside(doc.source, cursorSelection(doc, line)));
+    const navigable = doc.lines;
     const linePosition = navigable.findIndex(candidate => candidate === line);
     if (event.key === "L") { setLineNumberMode(mode => mode === "relative" ? "absolute" : mode === "absolute" ? "off" : "relative"); return true; }
     if (pendingObject !== null) {
@@ -260,15 +219,13 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
       setPendingObject(null);
       if (selection !== null) {
         const original = event.key === "p" ? selection : cursorSelection(doc, selection);
-        if (inside(doc.source, original)) {
-          if (yankPending) copy(original);
-          else {
-            anchor.current = original.start;
-            const end = tokensInSpan(doc.source, original).at(-1)?.end ?? original.end;
-            setCursor(originalCursor(doc, virtualCursor(doc, sourceCursor(doc.source.text, end - 1))));
-            setVisual(original); visualObject.current = original;
-            onPage(tokensInSpan(doc.source, original).at(-1)?.page ?? page); setJump(value => value + 1);
-          }
+        if (yankPending) copy(original);
+        else {
+          anchor.current = original.start;
+          const end = tokensInSpan(doc.source, original).at(-1)?.end ?? original.end;
+          setCursor(originalCursor(doc, virtualCursor(doc, sourceCursor(doc.source.text, end - 1))));
+          setVisual(original); visualObject.current = original;
+          onPage(tokensInSpan(doc.source, original).at(-1)?.page ?? page); setJump(value => value + 1);
         }
       }
       setYankPending(false); return true;
@@ -276,18 +233,18 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     if (["a", "i"].includes(event.key)) { if (visual !== null || yankPending) setPendingObject(event.key as "a" | "i"); return true; }
     if (/^[0-9]$/u.test(event.key) && (event.key !== "0" || motionCount.current !== "")) { motionCount.current = (motionCount.current + event.key).slice(0, 3); return true; }
     const count = Number(motionCount.current || 1); motionCount.current = "";
+    if (event.key === "m" && visual !== null) { mark(); return true; }
     if (event.key === "y") {
       if (visual !== null) copy(visual);
       else if (yankPending && cursorBlock(cursorDoc, virtualCursor(cursorDoc, cursor)) !== undefined) {
         const block = cursorBlock(cursorDoc, virtualCursor(cursorDoc, cursor));
-        if (block !== undefined && inside(cursorDoc.source, block)) copy(block, false, true);
+        if (block !== undefined) copy(block, false, true);
         setYankPending(false);
       }
       else if (yankPending && line !== undefined) {
         const end = navigable[Math.min(navigable.length - 1, linePosition + operatorCount.current * count - 1)]?.end ?? line.end;
         const selection = cursorSelection(doc, { start: line.start, end });
-        if (inside(doc.source, selection)) copy(selection, true);
-        else setYankPending(false);
+        copy(selection, true);
       } else { operatorCount.current = count; setYankPending(true); }
       return true;
     }
@@ -304,8 +261,7 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     if (halfPage) {
       const viewport = root.current?.querySelector<HTMLElement>(".pdf-viewport");
       const surface = root.current?.querySelector<HTMLElement>(`[data-pdf-page="${line?.page ?? page}"] .pdf-page-surface`);
-      const bounds = crops.get(line?.page ?? page)?.bounds;
-      const height = bounds === undefined ? doc.source.pages.find(p => p.number === (line?.page ?? page))?.height ?? 792 : bounds.y_max - bounds.y_min;
+      const height = doc.source.pages.find(p => p.number === (line?.page ?? page))?.height ?? 792;
       const scale = (surface?.getBoundingClientRect().height ?? height) / height;
       next = moveCursorScreen(doc, at, backwards ? -1 : 1, (viewport?.clientHeight ?? 650) / Math.max(.1, scale) * .5 * steps);
     } else if (vertical && line !== undefined) {
@@ -338,16 +294,15 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
       if (vertical && line !== undefined) {
         const target = cursorLine(doc, next) ?? line;
         const selection = cursorSelection(doc, { start: Math.min(line.start, target.start), end: Math.max(line.end, target.end) });
-        if (inside(doc.source, selection)) copy(selection, true);
+        copy(selection, true);
       } else {
         const exclusive = ["w", "W", "b", "B", "h", "l", "ArrowLeft", "ArrowRight"].includes(key);
         const range = exclusive ? { start: Math.min(at, next), end: Math.max(at, next) } : inclusiveSourceSpan(doc.index.text, at, next);
-        const value = cursorSelection(doc, range); if (inside(doc.source, value)) copy(value);
+        copy(cursorSelection(doc, range));
       }
       setYankPending(false); return true;
     }
     const destination = cursorGrapheme(doc, virtualCursor(doc, original));
-    if (!inside(doc.source, visual === null ? destination : selected)) return true;
     setCursor(original); if (visual !== null) setVisual(selected);
     if (visual === null && (atomicMove || cursorBlock(cursorDoc, virtualCursor(cursorDoc, original))?.id !== textBlock)) setTextBlock(null);
     const targetPage = tokensInSpan(doc.source, destination)[0]?.page ?? page;
@@ -357,7 +312,7 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
       if (viewport !== null && viewport !== undefined) viewport.scrollTop += (backwards ? -1 : 1) * viewport.clientHeight * .5 * steps;
     }
     setJump(value => value + 1); return true;
-  }, [copy, crops, cursor, cursorDoc, cursorLoading, cursorMode, inside, onPage, page, pageSubset, pendingObject, root, textBlock, textDoc, visual, yankPending]);
+  }, [copy, mark, cursor, cursorDoc, cursorLoading, cursorMode, onPage, page, pendingObject, root, textBlock, textDoc, visual, yankPending]);
 
   const moveMatch = useCallback((direction: number) => {
     if (index === null || matches.length === 0) return;
@@ -387,7 +342,6 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
         const at = sourceCursor(data.text, cursor ?? data.pages.find((item) => item.number === page)?.start ?? 0);
         const doc = cursorMode ? textDoc ?? cursorDocument(data) : null;
         const span = doc !== null ? cursorGrapheme(doc, virtualCursor(doc, at)) : sourceGrapheme(data.text, at);
-        if (!inside(data, span)) { land(data, span); return; }
         window.getSelection()?.removeAllRanges();
         visualObject.current = null;
         anchor.current = span.start; setCursor(span.start); setVisual(span);
@@ -402,14 +356,15 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     if (pendingObject !== null) {
       const span = objectAt(index, cursor, event.key, pendingObject === "a");
       setPendingObject(null);
-      if (span !== null) { if (!inside(index, span)) land(index, span); else {
+      if (span !== null) {
         visualObject.current = span;
         anchor.current = span.start; setCursor(sourceCursor(index.text, span.end - 1)); setVisual(span);
         if (span.spans?.length) { onPage(tokensInSpan(index, span).at(-1)?.page ?? page); setJump((value) => value + 1); }
-      } }
+      }
       return true;
     }
     if (event.key === "y") { motionPrefix.current = ""; motionCount.current = ""; yank(); return true; }
+    if (event.key === "m") { motionPrefix.current = ""; motionCount.current = ""; mark(); return true; }
     if (/^[0-9]$/u.test(event.key) && (event.key !== "0" || motionCount.current !== "")) { motionCount.current = (motionCount.current + event.key).slice(0, 3); return true; }
     if (event.key === "g" && motionPrefix.current === "") { motionPrefix.current = "g"; return true; }
     if (event.key === "o") {
@@ -438,20 +393,19 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     next = sourceCursor(index.text, next);
     next = sourceCursor(index.text, skipSelectionGap(visualObject.current, next, next > cursor));
     const span = selectionWithinSpan(visualObject.current, inclusiveSourceSpan(index.text, anchor.current ?? cursor, next));
-    if (!inside(index, span)) { land(index, span); return true; }
     const destination = tokensInSpan(index, { start: next, end: next + 1 })[0] ?? sourceSpaceAt(index, next);
     setCursor(next); setVisual(span);
     onPage(destination?.page ?? index.pages.find((item) => item.start <= next && item.end > next)?.number ?? page);
     setJump((value) => value + 1);
     return true;
-  }, [cursor, cursorMode, index, inside, land, loadIndex, matches.length, moveCursorKey, moveMatch, onPage, page, pendingObject, quit, textDoc, toggleCursor, visual, yank]);
+  }, [cursor, cursorMode, index, loadIndex, mark, matches.length, moveCursorKey, moveMatch, onPage, page, pendingObject, quit, textDoc, toggleCursor, visual, yank]);
 
   const pointerCursor = useCallback((pageNumber: number, x: number, y: number) => {
     void loadIndex().then((data) => {
       if (!mounted.current) return;
       if (cursorMode) {
         const block = cursorDocument(data).blocks.find(block => block.page === pageNumber && x >= block.rect.x_min && x <= block.rect.x_max && y >= block.rect.y_min && y <= block.rect.y_max);
-        if (block !== undefined && inside(data, block)) {
+        if (block !== undefined) {
           setTextBlock(null); setCursor(block.start); setVisual(null); setYankPending(false); setPendingObject(null);
           preferredColumn.current = null; return;
         }
@@ -476,7 +430,7 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
         motionPrefix.current = ""; motionCount.current = "";
       }
     }).catch(() => { /* Native selection remains available when indexing fails. */ });
-  }, [cursorMode, inside, loadIndex, root]);
+  }, [cursorMode, loadIndex, root]);
 
   const markPagesKey = markPages.join(",");
   const marks = useMemo<SourceMark[]>(() => {
@@ -502,9 +456,13 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
         }
       }
     };
+    for (const highlight of highlights) {
+      const span = highlightSpan(index, highlight);
+      if (span !== null) add(span, "highlight");
+    }
     for (const match of matches.slice(0, 10000)) add(match, "match");
     const active = matches[current];
-    if (active !== undefined && outside === null) add(active, "current");
+    if (active !== undefined) add(active, "current");
     if (visual !== null) for (const part of selectionSpans(visual)) add(part, "visual");
     if (cursorMode && cursorDoc !== null && cursor !== null) {
       const at = virtualCursor(cursorDoc, cursor), activeBlock = cursorBlock(cursorDoc, at);
@@ -520,17 +478,17 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
       if (lineNumberMode !== "off") for (const line of cursorDoc.lines) {
         if (!pages.has(line.page) || line.block !== undefined) continue;
         const segment = cursorDoc.segments.find(segment => segment.start === line.start);
-        if (segment === undefined || !inside(index, segment.source)) continue;
+        if (segment === undefined) continue;
         const active = currentLine === line;
         result.push({ ...segment.source, page: line.page, rect: line.rect, gutterX: line.gutter, kind: "line-number", token: segment.token,
           group: line.number, label: String(lineNumberMode === "absolute" || active ? line.number : Math.abs(line.number - (currentLine?.number ?? 1))), active });
       }
     } else if (cursor !== null && visual !== null) add(sourceGrapheme(index.text, cursor), "cursor");
     return result;
-  }, [current, cursor, cursorDoc, cursorMode, index, inside, lineNumberMode, markPagesKey, matches, outside, textBlock, visual]);
+  }, [current, cursor, cursorDoc, cursorMode, highlights, index, lineNumberMode, markPagesKey, matches, textBlock, visual]);
 
   useEffect(() => {
-    if (cursor === null || outside !== null) return;
+    if (cursor === null) return;
     const reveal = () => {
       const mark = cursorMode
         ? root.current?.querySelector<HTMLElement>(".pdf-source-mark.is-cursor, .pdf-source-mark.is-block-cursor")
@@ -552,7 +510,7 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     if (host !== null) observer.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "data-rendered"] });
     const timeout = setTimeout(() => observer.disconnect(), 5000);
     return () => { cancelAnimationFrame(frame); observer.disconnect(); clearTimeout(timeout); };
-  }, [cursor, cursorMode, jump, outside, root, visual]);
+  }, [cursor, cursorMode, jump, root, visual]);
 
   const currentMatch = matches[current];
   const matchToken = index !== null && currentMatch !== undefined ? tokensInSpan(index, currentMatch)[0] : undefined;
@@ -560,15 +518,10 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
   const selectedText = index !== null && visual !== null ? cursorMode && cursorDoc !== null && textBlock === null
     ? cursorCopyText(cursorDoc, visual, new URL(url, window.location.href).href) : selectionText(index, visual) : "";
   const selectedPage = selectedTokens[0]?.page ?? page;
+  const selectedRange = index !== null && visual !== null ? selectionWords(index, visual) : null;
+  const selectedHighlights = selectedRange === null ? [] : overlappingHighlights(highlights.filter((highlight) => highlight.origin === "user"), selectedRange);
   const provenance = selectedTokens.some((token) => token.provenance === "ocr") ? "OCR" : "Source";
-  const openOutside = () => {
-    if (index === null || outside === null) return;
-    const token = tokensInSpan(index, outside)[0];
-    if (token === undefined) return;
-    resumes.set(url, { query, matches, cursor: outside.start, current });
-    onOpenFullPaper?.(token.page);
-  };
-  const panel = cursorMode || searchOpen || busy || matches.length > 0 || visual !== null || message || error || outside !== null ? <div className="pdf-source-tools" aria-label="Paper search and selection">
+  const panel = cursorMode || searchOpen || busy || matches.length > 0 || visual !== null || message || error ? <div className="pdf-source-tools" aria-label="Paper search and selection">
     {searchOpen && <form onSubmit={(event) => { event.preventDefault(); submit(query); }}>
       <label><span>/</span><input ref={input} aria-label="Search paper with regular expression" value={query} onChange={(event) => setQuery(event.target.value)} autoComplete="off" spellCheck={false} onKeyDown={(event) => {
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); quit(); }
@@ -576,13 +529,12 @@ export function usePdfSourceTools({ url, page, root, pageSubset, crops, markPage
     </form>}
     <div className="pdf-source-status" role="status">
       {cursorMode && <><strong className="pdf-cursor-badge">Cursor mode{cursorLoading ? " · loading…" : yankPending ? ` · y${pendingObject ?? ""}` : ""}</strong><button type="button" className="pdf-cursor-numbers" aria-label={`Line numbers: ${lineNumberMode}`} title="Cycle relative / absolute / off (L)" onClick={() => setLineNumberMode(mode => mode === "relative" ? "absolute" : mode === "absolute" ? "off" : "relative")}>{lineNumberMode === "off" ? "Numbers off" : `${lineNumberMode} lines`}</button></>}
-      {busy ? <span>Indexing and searching source…</span> : visual !== null ? <><strong>VISUAL{pendingObject !== null ? ` ${pendingObject}` : ""}</strong><span>{selectedText.length} chars · {provenance} · p. {selectedPage}</span><button type="button" onClick={yank}>Yank</button><button type="button" onClick={() => { if (index !== null) onClarify(selectedText, selectedPage); }}>Ask</button><button type="button" onClick={() => { if (index !== null) onSave(selectedText, selectedPage); }}>Save citation</button></> : matches.length > 0 ? <><span>/{query} · {current + 1} / {matches.length}{matchToken !== undefined ? ` · ${matchToken.provenance === "ocr" ? "OCR · " : ""}p. ${matchToken.page}` : ""}</span><button type="button" aria-label="Previous search match" onClick={() => moveMatch(-1)}>↑</button><button type="button" aria-label="Next search match" onClick={() => moveMatch(1)}>↓</button></> : null}
+      {busy ? <span>Indexing and searching source…</span> : visual !== null ? <><strong>VISUAL{pendingObject !== null ? ` ${pendingObject}` : ""}</strong><span>{selectedText.length} chars · {provenance} · p. {selectedPage}</span><button type="button" onClick={yank}>Yank <kbd>y</kbd></button><button type="button" onClick={mark}>{selectedHighlights.length > 0 ? "Remove highlight" : "Highlight"} <kbd>m</kbd></button></> : matches.length > 0 ? <><span>/{query} · {current + 1} / {matches.length}{matchToken !== undefined ? ` · ${matchToken.provenance === "ocr" ? "OCR · " : ""}p. ${matchToken.page}` : ""}</span><button type="button" aria-label="Previous search match" onClick={() => moveMatch(-1)}>↑</button><button type="button" aria-label="Next search match" onClick={() => moveMatch(1)}>↓</button></> : null}
       {message && <span>{message}</span>}{error && <span className="pdf-source-error">{error}</span>}
       <button type="button" aria-label="Close paper search or selection" onClick={quit}>×</button>
     </div>
-    {outside !== null && <p>This match is outside the section. <button type="button" onClick={openOutside}>Open match in full paper</button></p>}
     {index !== null && index.gaps.length > 0 && <p className="pdf-source-gap">Search incomplete: {index.gaps.map((gap) => `p. ${gap.page}: ${gap.reason}`).join("; ")}</p>}
     {manualCopy !== null && <textarea aria-label="Text to copy manually" value={manualCopy} readOnly onFocus={(event) => event.target.select()} autoFocus />}
   </div> : null;
-  return { panel, marks, index, loadIndex, refreshIndex, onKey, pointerCursor, quit, cursorMode, lineNumberMode, localMode: panel !== null, visualMode: visual !== null };
+  return { panel, marks, index, loadIndex, onKey, pointerCursor, quit, cursorMode, lineNumberMode, localMode: panel !== null, visualMode: visual !== null };
 }

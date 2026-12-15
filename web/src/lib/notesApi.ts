@@ -1,6 +1,7 @@
 import { ApiError, request } from "./api";
+import type { CopyId, NoteDocument } from "../types";
 
-export type NoteDocument = { filename: string; text: string; revision: string | null };
+export type { NoteDocument } from "../types";
 
 /** Keep the reader's local wall time and offset instead of converting to UTC. */
 export function localCreatedAt(date = new Date()): string {
@@ -20,14 +21,14 @@ function noteDocument(value: unknown): NoteDocument {
 }
 
 export const notesApi = {
-  open: async (paperId: string, signal?: AbortSignal): Promise<NoteDocument> =>
-    noteDocument(await request<unknown>(`/api/papers/${encodeURIComponent(paperId)}/notes/open`, {
+  open: async (copy: CopyId, signal?: AbortSignal): Promise<NoteDocument> =>
+    noteDocument(await request<unknown>(`/api/copies/${copy}/note/open`, {
       method: "POST", body: JSON.stringify({ created_at: localCreatedAt() }), signal,
     })),
-  read: (paperId: string, signal?: AbortSignal): Promise<NoteDocument> =>
-    request<unknown>(`/api/papers/${encodeURIComponent(paperId)}/notes`, { signal }).then(noteDocument),
-  save: (paperId: string, text: string, revision: string | null): Promise<NoteDocument> =>
-    request<unknown>(`/api/papers/${encodeURIComponent(paperId)}/notes`, {
+  read: (copy: CopyId, signal?: AbortSignal): Promise<NoteDocument> =>
+    request<unknown>(`/api/copies/${copy}/note`, { signal }).then(noteDocument),
+  save: (copy: CopyId, text: string, revision: string | null): Promise<NoteDocument> =>
+    request<unknown>(`/api/copies/${copy}/note`, {
       method: "PUT", body: JSON.stringify({ text, revision }),
     }).then(noteDocument),
 };

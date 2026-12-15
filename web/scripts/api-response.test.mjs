@@ -20,7 +20,7 @@ test('JSON requests retain useful HTTP errors and accept valid responses',async 
 test('SPA HTML and malformed responses produce actionable errors without leaking response bodies',async t=>{
   for(const [body,contentType] of [['<!doctype html><html>PRIVATE APP SHELL</html>','text/html'],['<html>PRIVATE APP SHELL</html>','application/json'],['{"broken":','application/json'],['','application/json']]){
     t.mock.method(globalThis,'fetch',async()=>new Response(body,{headers:{'content-type':contentType}}));
-    await assert.rejects(request('/api/papers/example/notes/open'),error=>{
+    await assert.rejects(request('/api/copies/1/note/open'),error=>{
       assert.ok(error instanceof ApiError);assert.equal(error.kind,'invalid_response');assert.equal(error.status,200);
       assert.match(error.message,/Restart the Lysilogy backend/);assert.match(error.message,/\/api proxy/);
       assert.doesNotMatch(error.message,/PRIVATE APP SHELL|Unexpected token|JSON\.parse|<!doctype/i);return true;
@@ -36,22 +36,22 @@ test('unknown JSON error shapes do not become object-string messages',async t=>{
 test('notes reject old or malformed JSON contracts, but preserve existing empty files',async t=>{
   for(const value of [null,[],{}, {filename:'Paper.md',text:'old'}, {filename:'Paper.md',text:7,revision:'abc'}, {filename:'',text:'',revision:null}]){
     t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify(value),{headers:{'content-type':'application/json'}}));
-    await assert.rejects(notesApi.open('paper'),error=>error instanceof ApiError&&error.kind==='invalid_response'&&/notes response is incompatible/.test(error.message));
+    await assert.rejects(notesApi.open(1),error=>error instanceof ApiError&&error.kind==='invalid_response'&&/notes response is incompatible/.test(error.message));
   }
   const empty={filename:'Paper.md',text:'',revision:'existing-empty-revision'};
   t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify(empty),{headers:{'content-type':'application/json'}}));
-  assert.deepEqual(await notesApi.open('paper'),empty);
+  assert.deepEqual(await notesApi.open(1),empty);
 });
 
 test('opening notes sends a local-offset timestamp and POST, while comparison only reads',async t=>{
   const calls=[];const note={filename:'Paper.md',text:'template',revision:'created'};
   t.mock.method(globalThis,'fetch',async(path,options)=>{calls.push({path,options});return new Response(JSON.stringify(note),{headers:{'content-type':'application/json'}});});
   const controller=new AbortController();
-  assert.deepEqual(await notesApi.open('paper/id',controller.signal),note);
-  assert.equal(calls[0].path,'/api/papers/paper%2Fid/notes/open');assert.equal(calls[0].options.method,'POST');
+  assert.deepEqual(await notesApi.open(12,controller.signal),note);
+  assert.equal(calls[0].path,'/api/copies/12/note/open');assert.equal(calls[0].options.method,'POST');
   assert.equal(calls[0].options.signal,controller.signal);
   assert.match(JSON.parse(calls[0].options.body).created_at,/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/);
-  await notesApi.read('paper');assert.equal(calls[1].path,'/api/papers/paper/notes');assert.equal(calls[1].options.method,undefined);
+  await notesApi.read(12);assert.equal(calls[1].path,'/api/copies/12/note');assert.equal(calls[1].options.method,undefined);
 });
 
 test('local creation timestamps keep calendar day and non-hour timezone offsets',()=>{

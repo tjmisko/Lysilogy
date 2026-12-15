@@ -3,8 +3,7 @@ import { useEffect, useRef } from "react";
 import { api } from "../lib/api";
 import { attachHistoryFlush, browserHistoryEnvironment, HistoryQueue } from "../lib/history";
 import { HistoryRecorder, type ReaderView } from "../lib/historyCapture";
-import { LISTS_CHANGED_EVENT } from "../lib/listEvents";
-import type { HistoryEventDraft } from "../types";
+import type { CopyId, HistoryEventDraft, WorkId } from "../types";
 
 // One recorder per page load. Components far from App report through the functions below, which
 // do nothing harmful before the hook has mounted.
@@ -14,61 +13,40 @@ let recorder: HistoryRecorder | null = null;
 function ensureRecorder(): { queue: HistoryQueue; recorder: HistoryRecorder } {
   if (queue === null || recorder === null) {
     queue = new HistoryQueue(browserHistoryEnvironment((events) => api.postHistoryEvents(events)));
-    recorder = new HistoryRecorder({
-      queue,
-      now: () => Date.now(),
-      timers: {
-        setTimeout: (callback, ms) => window.setTimeout(callback, ms),
-        clearTimeout: (handle) => window.clearTimeout(handle as number),
-      },
-      // A position that cannot be saved costs only the restore; reading goes on.
-      savePosition: (paperId, position) => {
-        void api.putPosition(paperId, position).catch(() => undefined);
-      },
-    });
+    recorder = new HistoryRecorder({ queue, now: () => Date.now() });
   }
   return { queue, recorder };
 }
 
-/** Record one event; the open paper is filled in unless the draft names its own. */
+/** Record one event; the open copy is filled in unless the draft names its own. */
 export function recordHistory(draft: HistoryEventDraft): void {
   ensureRecorder().recorder.record(draft);
 }
 
-/** The reader shows this page (`page_reached` once per visit, and the position follows). */
+/** The reader shows this page (`page_reached` once per visit; the newest is the position). */
 export function historyPageReached(page: number): void {
   ensureRecorder().recorder.pageReached(page);
 }
 
-/** A section opened in the reader; call the result to close it. */
-export function historyFocusSection(sectionId: string, title: string): () => void {
-  return ensureRecorder().recorder.focusSection(sectionId, title);
-}
-
-/** A figure opened; call the result to close it. */
-export function historyViewFigure(label: string, page: number): () => void {
-  return ensureRecorder().recorder.viewFigure(label, page);
-}
-
-/** A Work panel opened; call the result when it closes (records only after 2 s). */
-export function historyInspectWork(workId: string): () => boolean {
-  return ensureRecorder().recorder.beginInspection(workId);
+/** A work's panel opened; call the result when it closes (records only after 2 s). */
+export function historyInspectWork(work: WorkId): () => boolean {
+  return ensureRecorder().recorder.beginInspection(work);
 }
 
 export type HistoryCaptureState = {
-  /** The open paper, or null on home, lists and history. */
-  paperId: string | null;
+  /** The open copy, or null on home and the history. */
+  copy: CopyId | null;
+  /** The open copy's work, when it is identified. */
+  work: WorkId | null;
   view: ReaderView;
-  /** The open list, or null. */
-  listId: string | null;
 };
 
-/** Mounted once by App. Starts the flush, tracks active dwell and follows the open paper. */
-export function useHistoryCapture({ paperId, view, listId }: HistoryCaptureState): void {
-  const latest = useRef({ paperId, view, listId });
+/** Mounted once by App. Starts the flush, tracks active dwell and follows the open copy. */
+export function useHistoryCapture({ copy, work, view }: HistoryCaptureState): void {
+  const latest = useRef({ copy, work, view });
   // First, so the effects below read this render's values.
   useEffect(() => {
-    latest.current = { paperId, view, listId };
+    latest.current = { copy, work, view };
   });
 
   useEffect(() => {
@@ -78,13 +56,9 @@ export function useHistoryCapture({ paperId, view, listId }: HistoryCaptureState
     const onFocus = (): void => rec.setFocused(true);
     const onBlur = (): void => rec.setFocused(false);
     // Before the flush's own pagehide listener, so `paper_left` rides in the same beacon.
-    const onPageHide = (): void => rec.leavePaper();
+    const onPageHide = (): void => rec.leaveCopy();
     const onPageShow = (event: PageTransitionEvent): void => {
-      if (event.persisted) rec.openPaper(latest.current.paperId, latest.current.view, null);
-    };
-    const onListsChanged = (): void => {
-      const open = latest.current.listId;
-      rec.record(open === null ? { kind: "list_changed" } : { kind: "list_changed", list_id: open });
+      if (event.persisted) rec.openCopy(latest.current.copy, latest.current.view, latest.current.work);
     };
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
@@ -96,9 +70,8 @@ export function useHistoryCapture({ paperId, view, listId }: HistoryCaptureState
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);
     document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener(LISTS_CHANGED_EVENT, onListsChanged);
     return () => {
-      // No leavePaper here: StrictMode re-runs this effect in dev, and pagehide already ends the visit.
+      // No leaveCopy here: StrictMode re-runs this effect in dev, and pagehide already ends the visit.
       detach();
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", onPageShow);
@@ -109,30 +82,18 @@ export function useHistoryCapture({ paperId, view, listId }: HistoryCaptureState
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener(LISTS_CHANGED_EVENT, onListsChanged);
     };
   }, []);
 
   useEffect(() => {
     const { recorder: rec } = ensureRecorder();
-    rec.openPaper(paperId, latest.current.view);
-    if (paperId === null) return;
+    rec.openCopy(copy, latest.current.view, work);
+    if (copy === null) return;
     rec.setVisible(document.visibilityState === "visible");
     rec.setFocused(document.hasFocus());
-    if (rec.workOf(paperId) !== undefined) return;
-    // The Work may resolve after the visit opened; setWork corrects the events still queued for
-    // this paper. Not aborted on leaving, so a quick visit still gets its paper_left corrected.
-    api.paperWork(paperId).then((found) => {
-      if (found.work !== null) rec.setWork(paperId, found.work.id);
-    }).catch(() => undefined);
-  }, [paperId]);
+  }, [copy, work]);
 
   useEffect(() => {
     ensureRecorder().recorder.setView(view);
   }, [view]);
-
-  useEffect(() => {
-    if (listId === null) return;
-    ensureRecorder().recorder.record({ kind: "list_opened", list_id: listId });
-  }, [listId]);
 }

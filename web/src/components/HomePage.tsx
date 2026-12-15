@@ -2,31 +2,25 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 
 import { api } from "../lib/api";
 import { spatialNeighbor, type Direction } from "../lib/spatialNavigation";
-import type { LibraryDirectory, PaperOverview } from "../types";
+import type { CopyId } from "../types";
 import { authorSurnames } from "../lib/authors";
-import { copiesLabel, paperPaths } from "../lib/paperCopies";
-import { AddMenu } from "./AddMenu";
+import { bylineOf, copiesLabel, type LibraryPaper } from "../lib/library";
 import { PaperPreview } from "./PaperPreview";
 import "./HomePage.css";
 
 type HomePageProps = {
-  papers: PaperOverview[];
+  papers: LibraryPaper[];
   query: string;
   onQuery: (query: string) => void;
-  activeId: string | null;
-  onActive: (id: string) => void;
-  onSelect: (id: string) => void;
-  onImport: () => void;
-  onUpload: (file: File) => Promise<void>;
-  directories: LibraryDirectory[];
-  onAddDirectory: (path: string) => Promise<void>;
-  onRemoveDirectory: (id: string) => Promise<void>;
+  activeId: CopyId | null;
+  onActive: (id: CopyId) => void;
+  onSelect: (id: CopyId) => void;
   keyboardEnabled: boolean;
   darkInk: boolean;
   onToggleInk: () => void;
 };
 
-type Filter = "all" | "mapped" | "unmapped";
+type Filter = "all" | "identified" | "unidentified";
 type Layout = "gallery" | "two-column" | "list" | "details";
 const layouts: { value: Layout; label: string; icon: string }[] = [
   { value: "gallery", label: "Gallery", icon: "▦" },
@@ -56,21 +50,18 @@ function storedColumns(): number | null {
   }
 }
 
-function paperAccent(id: string): string {
-  let hash = 0;
-  for (const letter of id) hash = (hash * 31 + letter.charCodeAt(0)) >>> 0;
-  return accents[hash % accents.length] ?? "#dec282";
+function paperAccent(id: CopyId): string {
+  return accents[(id * 2654435761 >>> 0) % accents.length] ?? "#dec282";
 }
 
-function paperStatus(paper: PaperOverview): string {
-  switch (paper.status.state) {
-    case "ready": return "Mapped";
-    case "queued": return "Queued";
-    case "extracting":
-    case "analyzing": return "Processing";
-    case "failed": return "Needs attention";
-    default: return "PDF";
-  }
+/** How the paper stands: unreadable, not yet matched to a record, or its reading status. */
+function paperStatus(paper: LibraryPaper): { key: string; label: string } {
+  if (paper.copy.extract_error !== null) return { key: "failed", label: "No text extracted" };
+  if (paper.copy.format !== "pdf") return { key: "discovered", label: paper.copy.format.toUpperCase() };
+  if (paper.work === null) return { key: "discovered", label: "Unidentified" };
+  if (paper.readingStatus === "read") return { key: "ready", label: "Read" };
+  if (paper.readingStatus === "reading") return { key: "analyzing", label: "Reading" };
+  return { key: "extracted", label: "Identified" };
 }
 
 /** Splits "Main: Sub" or "Main — Sub" so the subtitle can sit quieter under the title. */
@@ -82,30 +73,29 @@ function TitleLines({ id, title }: { id: string; title: string }) {
   </>;
 }
 
-export function HomePage({ papers, query, onQuery, activeId, onActive, onSelect, onImport, onUpload, directories, onAddDirectory, onRemoveDirectory, keyboardEnabled, darkInk, onToggleInk }: HomePageProps) {
+export function HomePage({ papers, query, onQuery, activeId, onActive, onSelect, keyboardEnabled, darkInk, onToggleInk }: HomePageProps) {
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState("title");
   const [columns, setColumns] = useState<number | null>(storedColumns);
   const [layout, setLayout] = useState<Layout>(storedLayout);
   const searchRef = useRef<HTMLInputElement>(null);
   const gridRef = useRef<HTMLUListElement>(null);
-  const mapped = papers.filter((paper) => paper.status.state === "ready").length;
+  const identified = papers.filter((paper) => paper.work !== null).length;
   const visible = useMemo(() => {
     const words = query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
     return papers.filter((paper) => {
-      const ready = paper.status.state === "ready";
-      if ((filter === "mapped" && !ready) || (filter === "unmapped" && ready)) return false;
-      const text = [paper.metadata.title, ...paper.metadata.authors, paper.metadata.year ?? "", paper.metadata.subject ?? ""].join(" ").toLocaleLowerCase();
+      if ((filter === "identified" && paper.work === null) || (filter === "unidentified" && paper.work !== null)) return false;
+      const text = [paper.title, ...paper.authors, paper.year ?? "", paper.work?.venue?.name ?? "", paper.copy.path].join(" ").toLocaleLowerCase();
       return words.every((word) => text.includes(word));
     }).sort((a, b) => {
       if (sort === "newest") {
-        const difference = (b.metadata.year ?? 0) - (a.metadata.year ?? 0);
+        const difference = (b.year ?? 0) - (a.year ?? 0);
         if (difference !== 0) return difference;
       }
-      return collator.compare(a.metadata.title, b.metadata.title);
+      return collator.compare(a.title, b.title);
     });
   }, [filter, papers, query, sort]);
-  const selectedId = visible.find((paper) => paper.id === activeId)?.id ?? visible[0]?.id;
+  const selectedId = visible.find((paper) => paper.copy.id === activeId)?.copy.id ?? visible[0]?.copy.id;
 
   useEffect(() => {
     if (!keyboardEnabled) return;
@@ -130,7 +120,7 @@ export function HomePage({ papers, query, onQuery, activeId, onActive, onSelect,
       if (target === searchRef.current) {
         if (["ArrowDown", "Enter", "Escape"].includes(event.key)) {
           event.preventDefault();
-          focusCard(cards.find((card) => card.dataset.paperId === selectedId));
+          focusCard(cards.find((card) => card.dataset.copyId === String(selectedId)));
         }
         return;
       }
@@ -165,7 +155,7 @@ export function HomePage({ papers, query, onQuery, activeId, onActive, onSelect,
       if (direction !== undefined) {
         event.preventDefault();
         const focused = cards.findIndex((card) => card === target);
-        const origin = focused >= 0 ? focused : cards.findIndex((card) => card.dataset.paperId === selectedId);
+        const origin = focused >= 0 ? focused : cards.findIndex((card) => card.dataset.copyId === String(selectedId));
         const next = spatialNeighbor(cards.map((card, section) => {
           const { left, right, top, bottom } = card.getBoundingClientRect();
           return { left, right, top, bottom, section };
@@ -194,14 +184,13 @@ export function HomePage({ papers, query, onQuery, activeId, onActive, onSelect,
         <kbd aria-hidden="true">/</kbd>
       </label>
       <div className="home-filters" role="group" aria-label="Filter papers">
-        {([["all", "All papers"], ["mapped", "Mapped"], ["unmapped", "Unmapped"]] as const).map(([value, label]) =>
+        {([["all", "All papers"], ["identified", "Identified"], ["unidentified", "Unidentified"]] as const).map(([value, label]) =>
           <button type="button" key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}
       </div>
       <label className="home-sort"><span>Sort</span><select aria-label="Sort papers" value={sort} onChange={(event) => setSort(event.target.value)}><option value="title">Title A–Z</option><option value="newest">Newest first</option></select></label>
       <p className="home-counts" role="status">{visible.length === papers.length
-        ? <><strong>{papers.length}</strong> {papers.length === 1 ? "paper" : "papers"}<span aria-hidden="true"> / </span><strong>{mapped}</strong> mapped</>
+        ? <><strong>{papers.length}</strong> {papers.length === 1 ? "paper" : "papers"}<span aria-hidden="true"> / </span><strong>{identified}</strong> identified</>
         : <><strong>{visible.length}</strong> of <strong>{papers.length}</strong> papers</>}</p>
-      <AddMenu onImportUrl={onImport} onUpload={onUpload} directories={directories} onAddDirectory={onAddDirectory} onRemoveDirectory={onRemoveDirectory} />
     </div>
     <div className="home-view-bar">
       <p>{layout === "gallery" ? "A shelf of ideas" : layout === "details" ? "A closer look at your reading" : "Your library, at a glance"}</p>
@@ -216,32 +205,36 @@ export function HomePage({ papers, query, onQuery, activeId, onActive, onSelect,
 
     {visible.length > 0 ? <ul className="paper-grid" data-layout={layout} ref={gridRef} aria-label="Papers"
       style={layout !== "gallery" || columns === null ? undefined : { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
-      {visible.map((paper) => <li key={paper.id} style={{ "--paper-accent": paperAccent(paper.id) } as CSSProperties}>
-        <button type="button" className={`paper-card ${paper.id === selectedId ? "is-active" : ""} ${paper.status.state === "ready" ? "is-mapped" : ""}`}
-          data-paper-id={paper.id} tabIndex={paper.id === selectedId ? 0 : -1}
-          aria-labelledby={`card-title-${paper.id}`} onFocus={() => onActive(paper.id)} onClick={() => onSelect(paper.id)}>
-          {(layout === "gallery" || layout === "details") && <PaperPreview url={api.source(paper.id)} title={paper.metadata.title} />}
+      {visible.map((paper) => {
+        const id = paper.copy.id;
+        const status = paperStatus(paper);
+        return <li key={id} style={{ "--paper-accent": paperAccent(id) } as CSSProperties}>
+        <button type="button" className={`paper-card ${id === selectedId ? "is-active" : ""} ${paper.work !== null ? "is-mapped" : ""}`}
+          data-copy-id={id} tabIndex={id === selectedId ? 0 : -1}
+          aria-labelledby={`card-title-${id}`} onFocus={() => onActive(id)} onClick={() => onSelect(id)}>
+          {(layout === "gallery" || layout === "details") && paper.copy.format === "pdf" && <PaperPreview url={api.copyFile(id)} title={paper.title} />}
           <span className="paper-card-caption">
-          <span className="paper-card-top" title={`${paper.metadata.authors.join(", ")} — ${paperStatus(paper)}`}>
-            <span className="paper-card-authors">{authorSurnames(paper.metadata.authors) || "Unknown"}</span>
-            <span className="paper-card-year">{paper.metadata.year ?? "n.d."}</span>
+          <span className="paper-card-top" title={`${bylineOf(paper)} — ${status.label}`}>
+            <span className="paper-card-authors">{authorSurnames(paper.authorCount > paper.authors.length ? [...paper.authors, "et al."] : paper.authors) || "Unknown"}</span>
+            <span className="paper-card-year">{paper.year ?? "n.d."}</span>
           </span>
-          <TitleLines id={`card-title-${paper.id}`} title={paper.metadata.title} />
+          <TitleLines id={`card-title-${id}`} title={paper.title} />
           {layout !== "gallery" && <span className="paper-card-meta">
-            <span className={`status-pip status-${paper.status.state}`} aria-hidden="true" />
-            {paperStatus(paper)}{paper.metadata.page_count != null && <> · {paper.metadata.page_count} pages</>}
-            {copiesLabel(paper) && <span className="paper-card-copies" title={paperPaths(paper).join("\n")}> · {copiesLabel(paper)}</span>}
+            <span className={`status-pip status-${status.key}`} aria-hidden="true" />
+            {status.label}{paper.copy.page_count !== null && <> · {paper.copy.page_count} pages</>}
+            {copiesLabel(paper) !== null && <span className="paper-card-copies" title={paper.copies.map((copy) => copy.path).join("\n")}> · {copiesLabel(paper)}</span>}
           </span>}
           {layout === "details" && <span className="paper-card-description">
-            <span className="paper-card-description-label">{paper.author_abstract?.trim() ? "Abstract" : paper.one_line_summary?.trim() ? "Summary" : "No abstract available"}</span>
-            <span>{paper.author_abstract?.trim() || paper.one_line_summary?.trim() || "Open this paper to start reading. Its abstract will appear here once available."}</span>
+            <span className="paper-card-description-label">{paper.work?.venue?.name ?? (paper.work === null ? "File" : "Venue unknown")}</span>
+            <span>{paper.work === null ? paper.copy.path : `${bylineOf(paper)}${paper.work.cited_by_count === null ? "" : ` · cited by ${paper.work.cited_by_count}`}`}</span>
           </span>}
           </span>
         </button>
-      </li>)}
+      </li>;
+      })}
     </ul> : <div className="home-empty">
       <h2>{papers.length === 0 ? "Room for your next idea." : "No papers match this view."}</h2>
-      <p>{papers.length === 0 ? "Use Add to import or upload a paper." : "Try another title, author, year, or filter."}</p>
+      <p>{papers.length === 0 ? "Put PDFs in the library folder and run lysilogy ingest." : "Try another title, author, year, or filter."}</p>
       {papers.length > 0 && <button type="button" onClick={() => { onQuery(""); setFilter("all"); }}>Show all papers</button>}
     </div>}
   </section>;

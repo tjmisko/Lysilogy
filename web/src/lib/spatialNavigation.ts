@@ -25,13 +25,12 @@ export function spatialNeighbor(boxes: SpatialBox[], origin: number, direction: 
   return best;
 }
 
-export function moveInSectionMap(activeSection: number, direction: Direction): number | null {
-  const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(
-    ".section-boxes:not(.is-disabled) button[data-section-index]",
-  )).filter((button) => button.getBoundingClientRect().width > 0);
-  const boxes = buttons.map((button) => ({ section: Number(button.dataset.sectionIndex), ...rect(button) }));
-  let origin = buttons.findIndex((button) => button === document.activeElement && Number(button.dataset.sectionIndex) === activeSection);
-  if (origin < 0) origin = boxes.findIndex((box) => box.section === activeSection);
+/** Move between the Overview's pages; returns the page moved to and focuses it. */
+export function moveInPageGrid(activePage: number, direction: Direction): number | null {
+  const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(".source-page-open[data-page]"))
+    .filter((button) => button.getBoundingClientRect().width > 0);
+  const boxes = buttons.map((button) => ({ section: Number(button.dataset.page), ...rect(button) }));
+  const origin = boxes.findIndex((box) => box.section === activePage);
   const next = spatialNeighbor(boxes, origin, direction);
   if (next === null) return null;
   buttons[next]?.focus({ preventScroll: true });
