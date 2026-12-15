@@ -106,7 +106,7 @@ pub enum Error {
     WorkAlreadyInList { list: ListId, work: WorkId },
     #[error("list node {0} stands for a work, whose title is its label")]
     WorkNodeLabel(ListNodeId),
-    #[error("the edge would close a cycle through nodes {0:?}")]
+    #[error("the edge would close a cycle through nodes {}", join_ids(.0))]
     EdgeCycle(Vec<ListNodeId>),
     #[error("the order must name each node of list {0} exactly once")]
     OrderMismatch(ListId),
@@ -115,6 +115,11 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Node IDs as `3 → 2 → 3`, for messages a reader sees.
+fn join_ids(ids: &[ListNodeId]) -> String {
+    ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(" → ")
+}
 
 pub struct Store {
     db: Connection,
@@ -166,5 +171,16 @@ impl Store {
             tx.commit()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_name_cycle_nodes_by_id_when_an_edge_closes_a_cycle() {
+        let error = Error::EdgeCycle(vec![ListNodeId(3), ListNodeId(2), ListNodeId(3)]);
+        assert_eq!(error.to_string(), "the edge would close a cycle through nodes 3 → 2 → 3");
     }
 }

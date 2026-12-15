@@ -14,7 +14,7 @@ pub trait Term: Copy + Eq + fmt::Display + FromStr<Err = UnknownTerm> + 'static 
 
 /// Text that is not a term of the vocabulary it was parsed as.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{input:?} is not a {vocabulary}")]
+#[error("{input:?} is not a valid {vocabulary}")]
 pub struct UnknownTerm {
     pub vocabulary: &'static str,
     pub input: String,
@@ -293,6 +293,12 @@ mod tests {
             assert_eq!(error.vocabulary, "citation role");
         }
         assert!("journal article".parse::<WorkKind>().is_err());
+    }
+
+    #[test]
+    fn should_say_valid_vocabulary_when_a_term_is_unknown() {
+        let error = "nonsense".parse::<EventKind>().unwrap_err();
+        assert_eq!(error.to_string(), "\"nonsense\" is not a valid event kind");
     }
 
     #[test]
