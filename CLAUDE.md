@@ -10,8 +10,9 @@ phases, their exit checks, and the decisions behind them.
   check `tokei src` and say how many lines the change adds. Going over the budget means
   stopping to rethink, not raising it.
 - **One store:** a single SQLite file. No Postgres, no per-paper JSON files as a source of truth.
-- **One model provider:** the Anthropic Messages API over HTTP. No Codex or Claude CLI
-  subprocesses, no heuristic stand-in for model output.
+- **Models over HTTP APIs only:** the Anthropic Messages API (default) and OpenRouter
+  (for comparing models), behind one interface. No Codex or Claude CLI subprocesses, no
+  heuristic stand-in for model output.
 - **Fetch before parsing.** If OpenAlex, Crossref or a model reading the page can supply a
   fact, do not write a deterministic parser for it.
 - **No scaffolding around model output** (self-check passes, repair loops, plausibility

@@ -24,15 +24,17 @@ as fields with provenance.
 - One SQLite store. Postgres is dropped "for now".
 - Ingest pulls OpenAlex metadata with no model calls, so the whole library is a graph
   before any model runs.
-- Models: the Anthropic API only, with capable models (Opus 5.5 by default, Sonnet 5.5
-  where a field tests as good enough). The per-paper budget is not yet set.
+- Models: capable models over HTTP APIs only. Opus 5.5 is the default through the
+  Anthropic API. Sonnet 5.5 (Anthropic) and DeepSeek v4.1 Flash 1217 (OpenRouter) are
+  compared against it in P3, field by field. Roughly $0.20–0.40 per paper on Opus 5.5 is
+  acceptable.
 - Kept from the frontend: nearly all of it, including Vim notes. Dropped: experiments,
   review, grading, and the provenance Sources dialog.
 - All four reader views must work when the frontend switches to the new backend.
   Overview is the key feature, Text is essential, Abstract is easy, and Glossary matters least.
 - Size budget: 12k lines of production Rust.
 
-## Ontology, v1 (proposed)
+## Ontology, v1 (accepted 2026-12-15)
 
 Nodes:
 - **Work**: the paper as an idea, across versions and files.
@@ -86,8 +88,13 @@ and intents can supply edge evidence.
 prefix, structured outputs, streaming, and the Batch API for backfills. Fields, in order:
 outline and logical units with passage anchors (for Overview), glance fields (thesis,
 type, headline result, read/skim judgment), glossary, then edge labels for edges in view.
+One provider interface with two implementations: the Anthropic Messages API and
+OpenRouter's chat completions. The PDF document block and prompt caching are Anthropic
+features, so OpenRouter models get page-marked text instead; the comparison reports that
+difference rather than hiding it. Compare Opus 5.5, Sonnet 5.5 and DeepSeek v4.1 Flash
+1217 on the same papers and fields for quality, cost and time.
 Done when Overview fields and glance fields exist for all library papers, with cost and
-time per paper measured and a sample graded.
+time per paper measured, the three models compared, and a sample graded.
 
 **P4: switch the frontend.** The API follows the ontology; `web/src/lib/api.ts` and
 `types.ts` change to match it. Delete panels for dropped features.
@@ -114,6 +121,5 @@ Copied and trimmed, never imported:
 
 ## Open questions
 
-1. Per-paper model budget.
-2. Test targets: the identification rate P2 must reach, how a glance field is graded, and
+1. Test targets: the identification rate P2 must reach, how a glance field is graded, and
    which graph queries must work.
