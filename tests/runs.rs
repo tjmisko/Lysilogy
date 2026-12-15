@@ -153,7 +153,7 @@ fn should_write_units_outline_and_passages_when_a_structure_run_succeeds() {
     assert_eq!(units[0].summary.as_deref(), Some("A. B."));
     let record = &store.runs(Some(copy), Some(Task::Structure)).unwrap()[0];
     assert_eq!((record.admitted, record.dropped, record.status), (2, 1, ModelRunStatus::Succeeded));
-    assert_eq!(record.prompt_version, version.as_str());
+    assert_eq!(record.prompt_version, version);
     // The anchor passage is real page text, so the reader can highlight it.
     let words = store.page_words(copy, PageNumber::new(2).unwrap(), PageNumber::new(2).unwrap()).unwrap();
     assert!(words[0].text.starts_with("2 Method"));

@@ -21,7 +21,7 @@ fn current_runs(
             store
                 .runs(Some(copy), Some(task))?
                 .into_iter()
-                .filter(|run| run.model == model.id() && run.prompt_version == version.as_str()),
+                .filter(|run| run.model == model.id() && run.prompt_version == version),
         );
     }
     Ok(runs)

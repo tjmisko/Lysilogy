@@ -41,6 +41,12 @@ impl PromptVersion {
     }
 }
 
+impl rusqlite::types::FromSql for PromptVersion {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        Ok(Self(value.as_str()?.to_owned()))
+    }
+}
+
 /// A run about to start.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewRun<'a> {
@@ -119,7 +125,7 @@ pub struct RunRecord {
     pub provider: ProviderKind,
     pub model: String,
     pub task: Task,
-    pub prompt_version: String,
+    pub prompt_version: PromptVersion,
     pub status: ModelRunStatus,
     pub failure: Option<RunFailure>,
     pub error: Option<String>,
@@ -197,26 +203,23 @@ fn run_record(row: &rusqlite::Row) -> rusqlite::Result<RunRecord> {
     })
 }
 
+/// Recorded costs, plus the estimate of each run whose cost is unknown.
+fn spent(db: &rusqlite::Connection) -> Result<f64> {
+    let sql = "SELECT COALESCE(SUM(COALESCE(cost_usd, estimate_usd, 0)), 0) FROM model_run";
+    Ok(db.query_row(sql, [], |row| row.get(0))?)
+}
+
 impl Store {
     /// Everything spent on models: recorded costs, and the estimate of each run whose
     /// cost is unknown (running, or failed in transport).
     pub fn model_spend(&self) -> Result<Usd> {
-        let spent: f64 = self.db.query_row(
-            "SELECT COALESCE(SUM(COALESCE(cost_usd, estimate_usd, 0)), 0) FROM model_run",
-            [],
-            |row| row.get(0),
-        )?;
-        Ok(Usd::try_from(spent).unwrap_or(Usd::ZERO))
+        Ok(Usd::try_from(spent(&self.db)?).unwrap_or(Usd::ZERO))
     }
 
     /// Records a run as started, unless spend so far plus its estimate would pass `budget`.
     pub fn begin_run(&mut self, run: &NewRun, budget: Usd) -> Result<ModelRunId> {
         let tx = self.db.transaction()?;
-        let spent: f64 = tx.query_row(
-            "SELECT COALESCE(SUM(COALESCE(cost_usd, estimate_usd, 0)), 0) FROM model_run",
-            [],
-            |row| row.get(0),
-        )?;
+        let spent = spent(&tx)?;
         if spent + run.estimate.get() > budget.get() {
             return Err(Error::OverBudget { spent, estimate: run.estimate.get(), budget: budget.get() });
         }

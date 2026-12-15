@@ -500,7 +500,7 @@ impl Runner {
         let runs = lock(&self.store).runs(Some(copy), Some(task))?;
         Ok(runs.iter().any(|run| {
             run.model == model.id()
-                && run.prompt_version == version.as_str()
+                && run.prompt_version == version
                 && run.failure.is_none()
                 && run.finished_at.is_some()
         }))
