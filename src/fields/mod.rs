@@ -331,6 +331,19 @@ pub fn admit(task: Task, reply: &str, paper: &PaperText) -> Checked<Admitted> {
     Ok(Admitted { writes, admitted: checker.admitted, dropped: checker.dropped })
 }
 
+/// `count` copies spread evenly over page counts, shortest to longest; every copy when
+/// there are no more than `count`.
+#[must_use]
+pub fn spread_sample(mut copies: Vec<(CopyId, u32)>, count: usize) -> Vec<CopyId> {
+    copies.sort_by_key(|&(id, pages)| (pages, id));
+    let picks = count.min(copies.len());
+    if picks == 0 {
+        return Vec::new();
+    }
+    let (last, steps) = (copies.len() - 1, (picks - 1).max(1));
+    (0..picks).map(|at| copies[at * last / steps].0).collect()
+}
+
 /// A paper loaded for model calls.
 pub struct Paper {
     pub copy: CopyId,
@@ -706,6 +719,22 @@ mod tests {
             admit(Task::Glossary, &wrap(Task::Glossary, &format!(r#"{{"terms":[{many}]}}"#)), &paper(&index))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn should_spread_the_sample_over_lengths_when_picking_fewer_copies_than_exist() {
+        let copies: Vec<(CopyId, u32)> = (1..=9).map(|id| (CopyId(id), 100 - id as u32)).collect();
+        let ids = |picked: Vec<CopyId>| picked.into_iter().map(|copy| copy.0).collect::<Vec<_>>();
+        assert_eq!(ids(spread_sample(copies.clone(), 3)), [9, 5, 1], "shortest, middle, longest");
+        assert_eq!(ids(spread_sample(copies.clone(), 1)), [9]);
+        assert!(spread_sample(copies, 0).is_empty());
+        assert!(spread_sample(Vec::new(), 4).is_empty());
+    }
+
+    #[test]
+    fn should_take_every_copy_when_the_sample_is_larger_than_the_library() {
+        let copies = vec![(CopyId(1), 30), (CopyId(2), 10), (CopyId(3), 20)];
+        assert_eq!(spread_sample(copies, 8), [CopyId(2), CopyId(3), CopyId(1)]);
     }
 
     #[test]

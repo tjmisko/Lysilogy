@@ -1,12 +1,11 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use lysilogy::Store;
 use lysilogy::api::{self, Db};
-use std::sync::{Arc, Mutex};
-
 use lysilogy::config::{self, Config, KeyFile, Overrides};
 use lysilogy::fields::{self, Clients, FieldsError, ModelAlias, Outcome, Runner};
 use lysilogy::identify::Mismatch;
@@ -120,19 +119,6 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// `count` copies spread evenly over page counts, shortest to longest.
-fn spread_sample(mut copies: Vec<(CopyId, u32)>, count: usize) -> Vec<CopyId> {
-    copies.sort_by_key(|&(id, pages)| (pages, id));
-    if count == 0 || copies.is_empty() {
-        return Vec::new();
-    }
-    let last = copies.len() - 1;
-    let mut picked: Vec<CopyId> =
-        (0..count.min(copies.len())).map(|at| copies[at * last / (count - 1).max(1)].0).collect();
-    picked.dedup();
-    picked
-}
-
 async fn run_fields(command: FieldsCommand, config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let store = open_store(&config.data)?;
     let read =
@@ -150,7 +136,7 @@ async fn run_fields(command: FieldsCommand, config: Config) -> Result<(), Box<dy
         }
         FieldsCommand::Compare { sample, copies } => {
             let copies = if copies.is_empty() {
-                spread_sample(store.identified_copies()?, sample)
+                fields::spread_sample(store.identified_copies()?, sample)
             } else {
                 copies.into_iter().map(CopyId).collect()
             };
