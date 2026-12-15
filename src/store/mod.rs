@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::model::{
     AssertionId, CopyId, ListEdgeKind, ListId, ListNodeId, PersonId, SubjectKind, VenueId, WordIndex, WorkId,
@@ -223,7 +223,13 @@ impl Store {
     fn apply_migrations(&mut self, from: usize) -> Result<()> {
         for (index, sql) in MIGRATIONS.iter().enumerate().skip(from) {
             let version = index as i64 + 1;
-            let tx = self.db.transaction()?;
+            // Another process opening the store at the same time may have applied it since
+            // the version was read; the write lock makes the second reading final.
+            let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let applied: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            if applied >= version {
+                continue;
+            }
             tx.execute_batch(sql)?;
             let broken: Option<String> =
                 tx.query_row("PRAGMA foreign_key_check", [], |row| row.get(0)).optional()?;
