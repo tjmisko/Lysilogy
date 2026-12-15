@@ -392,6 +392,7 @@ fn write_work(store: &mut Store, work: &Work) -> store::Result<Option<WorkId>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::WorkKind;
     use crate::openalex::CITING_CAP;
 
     fn work(json: serde_json::Value) -> Work {
@@ -464,6 +465,24 @@ mod tests {
         assert_eq!(store.work_topics(id).unwrap().len(), 1);
         let untitled = work(serde_json::json!({"id": "W9", "display_name": "  "}));
         assert_eq!(write_paper(&mut store, &untitled, &[], &[]).unwrap(), None);
+    }
+
+    #[test]
+    fn should_write_the_kind_with_unknown_types_as_other_when_writing_works() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut kind = |json: serde_json::Value| {
+            let id = write_work(&mut store, &work(json)).unwrap().unwrap();
+            store.work_card(id).unwrap().kind
+        };
+        assert_eq!(
+            kind(serde_json::json!({"id": "W1", "display_name": "A", "type": "article"})),
+            Some(WorkKind::Article)
+        );
+        assert_eq!(
+            kind(serde_json::json!({"id": "W2", "display_name": "B", "type": "conference-paper"})),
+            Some(WorkKind::Other)
+        );
+        assert_eq!(kind(serde_json::json!({"id": "W3", "display_name": "C"})), None);
     }
 
     #[test]

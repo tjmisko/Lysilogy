@@ -72,7 +72,7 @@ pub struct Work {
     pub title: Option<String>,
     #[serde(default, rename = "publication_year")]
     pub year: Option<i32>,
-    #[serde(default, rename = "type", deserialize_with = "lenient")]
+    #[serde(default, rename = "type", deserialize_with = "work_kind")]
     pub kind: Option<WorkKind>,
     #[serde(default)]
     abstract_inverted_index: Option<HashMap<String, Vec<u32>>>,
@@ -225,6 +225,14 @@ fn lenient<'de, D: Deserializer<'de>, T: FromStr>(
     deserializer: D,
 ) -> std::result::Result<Option<T>, D::Error> {
     Ok(Value::deserialize(deserializer)?.as_str().and_then(|text| text.parse().ok()))
+}
+
+/// A work type, with types the vocabulary lacks (OpenAlex adds them, such as
+/// `conference-paper`) read as `Other`; `None` only when there is no type text.
+fn work_kind<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<WorkKind>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    let Some(text) = value.as_str().map(str::trim).filter(|text| !text.is_empty()) else { return Ok(None) };
+    Ok(Some(text.parse().unwrap_or(WorkKind::Other)))
 }
 
 /// The items of a list that parse as `T`.
@@ -520,12 +528,25 @@ mod tests {
                 "publication_year": null}"#,
         )
         .unwrap();
-        assert_eq!(work.kind, None);
+        assert_eq!(work.kind, Some(WorkKind::Other));
         assert!(work.topics.is_empty() && work.authorships.is_empty() && work.referenced_works.is_empty());
         assert_eq!(work.abstract_text(), None);
         assert!(work.venue().is_none());
         assert_eq!(work.arxiv(), None);
         assert!(serde_json::from_str::<Work>(r#"{"id": "A5"}"#).is_err(), "an author ID is not a work");
+    }
+
+    #[test]
+    fn should_read_other_when_the_work_type_is_unknown_and_none_when_it_is_absent() {
+        let kind = |json: &str| serde_json::from_str::<Work>(json).unwrap().kind;
+        assert_eq!(kind(r#"{"id": "W1", "type": "conference-paper"}"#), Some(WorkKind::Other));
+        assert_eq!(kind(r#"{"id": "W1", "type": "Article"}"#), Some(WorkKind::Other));
+        assert_eq!(kind(r#"{"id": "W1", "type": "book-chapter"}"#), Some(WorkKind::BookChapter));
+        assert_eq!(kind(r#"{"id": "W1", "type": "other"}"#), Some(WorkKind::Other));
+        assert_eq!(kind(r#"{"id": "W1"}"#), None);
+        assert_eq!(kind(r#"{"id": "W1", "type": null}"#), None);
+        assert_eq!(kind(r#"{"id": "W1", "type": "  "}"#), None);
+        assert_eq!(kind(r#"{"id": "W1", "type": 7}"#), None);
     }
 
     #[test]
