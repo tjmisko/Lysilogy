@@ -24,7 +24,7 @@ yet.
 | Route | Returns |
 |---|---|
 | `GET /api/library?q=&offset=&limit=` | Works with a file in the library, and files with no work, by title. Each term of `q` must begin a word of a work's title, author names or venue, or be part of the path of a file with no work. `{total, offset, items}` |
-| `GET /api/works?q=&offset=&limit=` | Any work in the graph whose title, author names or venue have a word beginning with each term of `q`: library works first, then the best matches (title above authors above venue), then most cited. Without `q`, every work, library works first, then most cited |
+| `GET /api/works?q=&offset=&limit=` | Any work in the graph whose title, author names or venue have a word beginning with each term of `q`: library works first, then works whose title holds every term, most cited first, then the rest by best match (authors above venue), then most cited. Without `q`, every work, library works first, then most cited |
 
 Search terms are split on whitespace (at most 8); case and diacritics are ignored, and
 quotes, `*`, `-`, `:`, parentheses and words like `NEAR` are plain text. A `q` with no

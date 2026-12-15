@@ -455,8 +455,9 @@ records map onto the graph now reaches works already in it.
 `/api/works?q=` and the library's work matches use `work_search`, an FTS5 index over
 title, author names and venue name (migration 0009, see `docs/ontology.md`). A term now
 matches the start of a word rather than any substring ("ne" finds "neural", not
-"ResNet"); the venue is searched too. Ranking: library works, then bm25 (title 10,
-authors 4, venue 1), then citations. On the real store the migration took 0.4 s and
+"ResNet"); the venue is searched too. Ranking: library works, then works whose title
+holds every term (most cited first), then the rest by bm25 (authors 4, venue 1), then
+citations. On the real store the migration took 0.4 s and
 added 6.8 MB (backup in `~/.cache/lysilogy-rebuild/graph-before-0009-2026-12-15.db`); a
 cold ingest from the response cache took 26 s against 30 s before, within noise.
 
@@ -477,10 +478,9 @@ per-row author scan, which the index removes. The library was already small (142
 and stays a few milliseconds. History search (131 events) answers in about 1 ms and still
 uses `LIKE`.
 
-Known ranking quirk: FTS5's bm25 normalizes by the whole row's length, so a work with
-many authors or a long venue name ranks below a shorter row with the same title words.
-"attention is all you need" puts the Vaswani paper third of three, after two longer titles
-with shorter author lists.
+Title matches are ordered by citations, not bm25: FTS5's bm25 divides by the whole row's
+length, so a work with many authors ranked below a shorter row with the same title words
+("attention is all you need" put the Vaswani paper third of three). Now it comes first.
 
 ## What remains
 

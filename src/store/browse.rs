@@ -448,8 +448,11 @@ impl Store {
     }
 
     /// Works anywhere in the graph where every search term prefixes a word of the title,
-    /// an author's name or the venue's name: library works first, then the best matches
-    /// (title above authors above venue), then the most cited. With no search, every work.
+    /// an author's name or the venue's name: library works first, then works whose title
+    /// holds every term, most cited first, then the rest by bm25 (authors above venue).
+    /// bm25 alone would not do for titles: it divides by the length of the whole row, so a
+    /// long author list sank "Attention Is All You Need" below two papers quoting it.
+    /// With no search, every work.
     pub fn search_works(&self, search: &Search, paging: Paging) -> Result<Paged<WorkCard>> {
         let library_first = "EXISTS (SELECT 1 FROM copy c WHERE c.work_id = w.id) DESC";
         let most_cited = "w.cited_by_count IS NULL, w.cited_by_count DESC, w.id";
@@ -464,10 +467,13 @@ impl Store {
             ),
             Some(query) => (
                 format!(
-                    "WITH hit(id, rank) AS MATERIALIZED ( \
-                         SELECT rowid, {RANK} FROM work_search WHERE work_search MATCH ?1) \
+                    "WITH hit(id, in_title, rank) AS MATERIALIZED ( \
+                         SELECT rowid, rowid IN (SELECT rowid FROM work_search \
+                             WHERE work_search MATCH 'title : (' || ?1 || ')'), {RANK} \
+                         FROM work_search WHERE work_search MATCH ?1) \
                      SELECT w.id, COUNT(*) OVER () FROM hit JOIN work w ON w.id = hit.id \
-                     ORDER BY {library_first}, hit.rank, {most_cited} LIMIT ?2 OFFSET ?3"
+                     ORDER BY {library_first}, hit.in_title DESC, IIF(hit.in_title, 0, hit.rank), \
+                         {most_cited} LIMIT ?2 OFFSET ?3"
                 ),
                 vec![rusqlite::types::Value::Text(query.clone())],
                 "SELECT COUNT(*) FROM work_search WHERE work_search MATCH ?1",
@@ -863,6 +869,33 @@ mod tests {
             titles(&store, "graph"),
             ["On the library", "Graph cited more", "Graph cited less", "On authors", "On venues"]
         );
+    }
+
+    #[test]
+    fn should_rank_the_most_cited_title_match_first_when_it_has_a_long_author_list() {
+        let mut store = Store::open_in_memory().unwrap();
+        let quoting =
+            work(&mut store, "Is Space-Time Attention All You Need for Video Understanding?", None, 40);
+        let routing = work(&mut store, "Attention Is All You Need For Mixture-of-Depths Routing", None, 8);
+        let original = work(&mut store, "Attention Is All You Need", None, 1300);
+        let venue = venue(&mut store, "Neural Information Processing Systems");
+        store.assert_work_field(original, &WorkField::Venue(venue), Source::OpenAlex.into()).unwrap();
+        let names = ["Ashish Vaswani", "Noam Shazeer", "Niki Parmar", "Jakob Uszkoreit", "Llion Jones"];
+        let authors: Vec<PersonId> = names.iter().map(|name| person(&mut store, name)).collect();
+        store.set_authors(original, &authors).unwrap();
+        let bertasius = person(&mut store, "Gedas Bertasius");
+        store.set_authors(quoting, &[bertasius]).unwrap();
+        let raposo = person(&mut store, "David Raposo");
+        store.set_authors(routing, &[raposo]).unwrap();
+        assert_eq!(
+            titles(&store, "attention is all you need"),
+            [
+                "Attention Is All You Need",
+                "Is Space-Time Attention All You Need for Video Understanding?",
+                "Attention Is All You Need For Mixture-of-Depths Routing"
+            ]
+        );
+        assert_eq!(titles(&store, "vaswani attention"), ["Attention Is All You Need"]);
     }
 
     #[test]
