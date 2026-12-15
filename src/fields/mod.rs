@@ -357,16 +357,21 @@ pub struct Paper {
 }
 
 impl Paper {
-    pub fn load(store: &Store, library: &Path, copy: CopyId) -> Result<Self> {
-        let card = store.copy_card(copy)?;
-        let page_count = card.page_count.unwrap_or(0);
-        let last = PageNumber::new(page_count).ok_or(FieldsError::NotExtracted(copy))?;
-        let pages = store.pages(copy, PageNumber::FIRST, last)?;
+    /// Reads the copy's pages from the store, holding its lock only for that, then the PDF.
+    pub fn load(store: &Mutex<Store>, library: &Path, copy: CopyId) -> Result<Self> {
+        let (card, pages, text) = {
+            let store = lock(store);
+            let card = store.copy_card(copy)?;
+            let last =
+                PageNumber::new(card.page_count.unwrap_or(0)).ok_or(FieldsError::NotExtracted(copy))?;
+            let pages = store.pages(copy, PageNumber::FIRST, last)?;
+            (card, pages, store.page_marked_text(copy)?)
+        };
         if pages.is_empty() {
             return Err(FieldsError::NotExtracted(copy));
         }
+        let page_count = card.page_count.unwrap_or(0);
         let index = PageIndex::new(pages.iter().map(|page| (page.number, page.text.as_str())));
-        let text = store.page_marked_text(copy)?;
         let path = library.join(card.path.as_str());
         let pdf = std::fs::read(&path).map_err(|source| FieldsError::ReadPdf { path, source })?;
         Ok(Self {
@@ -555,7 +560,7 @@ impl Runner {
         }
         let paper = match paper {
             Some(paper) => paper,
-            None => paper.insert(Paper::load(&lock(&self.store), &self.library, copy)?),
+            None => paper.insert(Paper::load(&self.store, &self.library, copy)?),
         };
         if task != Task::Structure && paper.work.is_none() {
             return Err(FieldsError::NoWork(copy));
