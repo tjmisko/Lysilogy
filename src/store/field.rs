@@ -191,7 +191,7 @@ impl Store {
             .optional()?
             .ok_or(Error::NotFound { record: Record::Assertion, id: assertion.0 })?;
         let Some(column) = Column::find(subject, &name) else {
-            return Err(Error::UnknownField { assertion: assertion.0, subject, field: name });
+            return Err(Error::UnknownField { assertion, subject, field: name });
         };
         recompute(&tx, column, subject_id)?;
         tx.commit()?;

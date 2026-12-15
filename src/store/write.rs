@@ -2,7 +2,8 @@
 
 use std::collections::HashSet;
 
-use rusqlite::{OptionalExtension, ToSql, params};
+use rusqlite::types::FromSql;
+use rusqlite::{Connection, OptionalExtension, ToSql, params};
 
 use super::field::{WorkField, assert_work_in};
 use super::{Error, Result, Store};
@@ -76,23 +77,16 @@ impl Store {
     pub fn upsert_work(&mut self, work: &NewWork, source: Source) -> Result<WorkId> {
         let WorkIds { openalex, doi, arxiv } = &work.ids;
         let tx = self.db.transaction()?;
-        let mut matched: Option<WorkId> = None;
-        let candidates: [(&str, Option<&dyn ToSql>); 3] = [
-            ("openalex_id", openalex.as_ref().map(|id| id as &dyn ToSql)),
-            ("doi", doi.as_ref().map(|id| id as &dyn ToSql)),
-            ("arxiv_id", arxiv.as_ref().map(|id| id as &dyn ToSql)),
-        ];
-        for (column, value) in candidates {
-            let Some(value) = value else { continue };
-            let found: Option<WorkId> = tx
-                .query_row(&format!("SELECT id FROM work WHERE {column} = ?1"), [value], |row| row.get(0))
-                .optional()?;
-            match (matched, found) {
-                (Some(a), Some(b)) if a != b => return Err(Error::IdConflict(a, b)),
-                (None, Some(b)) => matched = Some(b),
-                _ => {}
-            }
-        }
+        let matched = find_by_ids(
+            &tx,
+            "work",
+            &[
+                ("openalex_id", optional(openalex.as_ref())),
+                ("doi", optional(doi.as_ref())),
+                ("arxiv_id", optional(arxiv.as_ref())),
+            ],
+            Error::IdConflict,
+        )?;
         let id = if let Some(id) = matched {
             tx.execute(
                 "UPDATE work SET openalex_id = COALESCE(openalex_id, ?2), doi = COALESCE(doi, ?3), \
@@ -118,54 +112,61 @@ impl Store {
     /// them. Every name seen is kept as an alias.
     pub fn upsert_person(&mut self, person: &NewPerson) -> Result<PersonId> {
         let NewPerson { openalex, orcid, name } = person;
-        let existing: Option<PersonId> = self
-            .db
-            .query_row(
-                "SELECT id FROM person WHERE openalex_id = ?1 OR orcid = ?2 ORDER BY id LIMIT 1",
-                params![openalex, orcid],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let tx = self.db.transaction()?;
+        let existing = find_by_ids(
+            &tx,
+            "person",
+            &[("openalex_id", optional(openalex.as_ref())), ("orcid", optional(orcid.as_ref()))],
+            Error::PersonIdConflict,
+        )?;
         let id = if let Some(id) = existing {
-            self.db.execute(
+            tx.execute(
                 "UPDATE person SET openalex_id = COALESCE(openalex_id, ?2), orcid = COALESCE(orcid, ?3) \
                  WHERE id = ?1",
                 params![id, openalex, orcid],
             )?;
             id
         } else {
-            self.db.execute(
+            tx.execute(
                 "INSERT INTO person (openalex_id, orcid, name) VALUES (?1, ?2, ?3)",
                 params![openalex, orcid, name],
             )?;
-            PersonId(self.db.last_insert_rowid())
+            PersonId(tx.last_insert_rowid())
         };
-        self.db.execute(
+        tx.execute(
             "INSERT OR IGNORE INTO person_alias (person_id, name) VALUES (?1, ?2)",
             params![id, name],
         )?;
+        tx.commit()?;
         Ok(id)
     }
 
-    /// Finds the venue by OpenAlex ID or ISSN-L, or creates it.
+    /// Finds the venue by OpenAlex ID or ISSN-L, filling in the one it lacked, or creates it.
     pub fn upsert_venue(&mut self, venue: &NewVenue) -> Result<VenueId> {
         let NewVenue { openalex, issn_l, name, kind, publisher } = venue;
-        let existing: Option<VenueId> = self
-            .db
-            .query_row(
-                "SELECT id FROM venue WHERE openalex_id = ?1 OR issn_l = ?2 ORDER BY id LIMIT 1",
-                params![openalex, issn_l],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(id) = existing {
-            return Ok(id);
-        }
-        self.db.execute(
-            "INSERT INTO venue (openalex_id, issn_l, name, kind, publisher) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![openalex, issn_l, name, kind, publisher],
+        let tx = self.db.transaction()?;
+        let existing = find_by_ids(
+            &tx,
+            "venue",
+            &[("openalex_id", optional(openalex.as_ref())), ("issn_l", optional(issn_l.as_ref()))],
+            Error::VenueIdConflict,
         )?;
-        Ok(VenueId(self.db.last_insert_rowid()))
+        let id = if let Some(id) = existing {
+            tx.execute(
+                "UPDATE venue SET openalex_id = COALESCE(openalex_id, ?2), issn_l = COALESCE(issn_l, ?3) \
+                 WHERE id = ?1",
+                params![id, openalex, issn_l],
+            )?;
+            id
+        } else {
+            tx.execute(
+                "INSERT INTO venue (openalex_id, issn_l, name, kind, publisher) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![openalex, issn_l, name, kind, publisher],
+            )?;
+            VenueId(tx.last_insert_rowid())
+        };
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Finds the topic by OpenAlex ID, or creates it.
@@ -231,4 +232,31 @@ impl Store {
         )?;
         Ok(id)
     }
+}
+
+fn optional<T: ToSql>(id: Option<&T>) -> Option<&dyn ToSql> {
+    id.map(|id| id as &dyn ToSql)
+}
+
+/// Finds the row of `table` that any of the given `(column, identifier)` pairs names.
+/// Two identifiers naming different rows are refused with `conflict`.
+fn find_by_ids<T: FromSql + Copy + Eq>(
+    db: &Connection,
+    table: &str,
+    ids: &[(&str, Option<&dyn ToSql>)],
+    conflict: fn(T, T) -> Error,
+) -> Result<Option<T>> {
+    let mut matched = None;
+    for &(column, id) in ids {
+        let Some(id) = id else { continue };
+        let found: Option<T> = db
+            .query_row(&format!("SELECT id FROM {table} WHERE {column} = ?1"), [id], |row| row.get(0))
+            .optional()?;
+        match (matched, found) {
+            (Some(first), Some(second)) if first != second => return Err(conflict(first, second)),
+            (None, Some(_)) => matched = found,
+            _ => {}
+        }
+    }
+    Ok(matched)
 }

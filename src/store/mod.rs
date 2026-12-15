@@ -5,7 +5,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-use crate::model::{SubjectKind, WorkId};
+use crate::model::{AssertionId, PersonId, SubjectKind, VenueId, WorkId};
 
 mod field;
 mod query;
@@ -44,10 +44,14 @@ pub enum Error {
     NotFound { record: Record, id: i64 },
     #[error("identifiers point at different works: {0} and {1}")]
     IdConflict(WorkId, WorkId),
+    #[error("identifiers point at different people: {0} and {1}")]
+    PersonIdConflict(PersonId, PersonId),
+    #[error("identifiers point at different venues: {0} and {1}")]
+    VenueIdConflict(VenueId, VenueId),
     #[error("work {0} cannot cite itself")]
     SelfCitation(WorkId),
     #[error("assertion {assertion} names field {field:?}, which a {subject} does not have")]
-    UnknownField { assertion: i64, subject: SubjectKind, field: String },
+    UnknownField { assertion: AssertionId, subject: SubjectKind, field: String },
     #[error("store schema version {found} is newer than this build supports ({supported})")]
     SchemaTooNew { found: i64, supported: i64 },
 }

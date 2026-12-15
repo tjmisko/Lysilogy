@@ -22,15 +22,16 @@ validate and normalize, so the store only ever matches normal forms:
 
 | Type | Normal form | Parsing accepts |
 |---|---|---|
-| `OpenAlexId<E>` | `W123`, `A123`, `S123`, `T123` | the `openalex.org` and API URLs, either case; refuses another entity's prefix |
+| `OpenAlexId<E>` | `W123`, `A123`, `S123`, `T123` | the `openalex.org` and API URLs, either case; refuses another entity's prefix and other hosts |
 | `Doi` | `10.1145/abc.123` | `https://doi.org/`, `dx.doi.org`, `doi:`; ASCII case is folded |
 | `ArxivId` | `2101.00001`, `hep-th/9901001` | `arXiv:`, `arxiv.org/abs/`, and a version suffix, which is dropped |
 | `Orcid` | `0000-0002-1825-0097` | the `orcid.org` URL, no hyphens; the check digit must agree |
 | `IssnL` | `0028-0836` | no hyphen, a lowercase `x`; the check digit must agree |
 | `ContentHash` | 64 lowercase hex digits | either case |
 
-Two identifiers that point at different works are refused (`Error::IdConflict`) instead
-of merged.
+Two identifiers that point at different works, people or venues are refused
+(`Error::IdConflict`, `PersonIdConflict`, `VenueIdConflict`) instead of merged. A match by
+one identifier fills in the others the row lacked.
 
 ## Edges
 
@@ -66,8 +67,8 @@ the passage that supports it, and a status.
 
 The current value is the best assertion that is not rejected. Source precedence:
 user, publisher, OpenAlex, Semantic Scholar, paper, model. Within one source the newest
-wins. Rejecting an assertion recomputes the column; a title never becomes empty, while an
-optional field clears when no value remains.
+wins. Rejecting an assertion recomputes the column; a title never
+becomes empty, while an optional field clears when no value remains.
 
 Model runs are recorded in `model_run` (provider, model, task, prompt version, tokens,
 cost, status); that table is also the spend ledger.

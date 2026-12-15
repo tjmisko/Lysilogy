@@ -178,7 +178,7 @@ fn should_keep_the_user_value_when_lower_ranked_sources_write_later() {
 fn should_fall_back_to_the_next_source_when_the_winning_value_is_rejected() {
     let mut store = store();
     let id = work(&mut store, "W1", "OpenAlex title", Some(2019));
-    let model_year = store
+    let publisher_year = store
         .assert_work_field(
             id,
             &WorkField::Year(Year(1999)),
@@ -186,7 +186,7 @@ fn should_fall_back_to_the_next_source_when_the_winning_value_is_rejected() {
         )
         .unwrap();
     assert_eq!(store.work(id).unwrap().year, Some(Year(1999)));
-    store.reject_assertion(model_year).unwrap();
+    store.reject_assertion(publisher_year).unwrap();
     assert_eq!(store.work(id).unwrap().year, Some(Year(2019)));
 }
 
@@ -371,7 +371,56 @@ fn should_reuse_a_person_when_found_by_orcid_or_openalex_id() {
     assert_eq!(first, third);
 }
 
+#[test]
+fn should_refuse_when_a_persons_identifiers_point_at_two_different_people() {
+    let mut store = store();
+    let ada = person(&mut store, "A1", "Ada");
+    let orcid = || Some(id("0000-0002-1825-0097"));
+    let bo = store
+        .upsert_person(&NewPerson { orcid: orcid(), name: "Bo".into(), ..NewPerson::default() })
+        .unwrap();
+    let confused = NewPerson { openalex: Some(id("A1")), orcid: orcid(), name: "Ada or Bo".into() };
+    match store.upsert_person(&confused) {
+        Err(Error::PersonIdConflict(x, y)) => assert_eq!((x, y), (ada, bo)),
+        other => panic!("expected PersonIdConflict, got {other:?}"),
+    }
+    assert_eq!(person(&mut store, "A1", "Ada"), ada, "both people are left as they were");
+    let bo_again = NewPerson { orcid: orcid(), name: "Bo".into(), ..NewPerson::default() };
+    assert_eq!(store.upsert_person(&bo_again).unwrap(), bo);
+}
+
 // Query 3: a venue over time
+
+#[test]
+fn should_fill_in_a_venues_missing_identifier_when_found_by_the_other() {
+    let mut store = store();
+    let journal = venue(&mut store, "S1", "Nature");
+    let by_both = NewVenue {
+        openalex: Some(id("S1")),
+        issn_l: Some(id("0028-0836")),
+        name: "Nature".into(),
+        ..NewVenue::default()
+    };
+    assert_eq!(store.upsert_venue(&by_both).unwrap(), journal);
+    let by_issn = NewVenue { issn_l: Some(id("00280836")), name: "Nature".into(), ..NewVenue::default() };
+    assert_eq!(store.upsert_venue(&by_issn).unwrap(), journal);
+}
+
+#[test]
+fn should_refuse_when_a_venues_identifiers_point_at_two_different_venues() {
+    let mut store = store();
+    let first = venue(&mut store, "S1", "First");
+    let issn = || Some(id("0028-0836"));
+    let second = store
+        .upsert_venue(&NewVenue { issn_l: issn(), name: "Second".into(), ..NewVenue::default() })
+        .unwrap();
+    let confused =
+        NewVenue { openalex: Some(id("S1")), issn_l: issn(), name: "?".into(), ..NewVenue::default() };
+    match store.upsert_venue(&confused) {
+        Err(Error::VenueIdConflict(x, y)) => assert_eq!((x, y), (first, second)),
+        other => panic!("expected VenueIdConflict, got {other:?}"),
+    }
+}
 
 #[test]
 fn should_count_works_per_year_when_some_works_lack_a_year() {
@@ -544,7 +593,7 @@ fn should_report_the_field_when_a_rejected_assertion_names_an_unknown_one() {
     )
     .unwrap();
     match store.reject_assertion(AssertionId(77)) {
-        Err(Error::UnknownField { assertion: 77, field, .. }) => assert_eq!(field, "colour"),
+        Err(Error::UnknownField { assertion: AssertionId(77), field, .. }) => assert_eq!(field, "colour"),
         other => panic!("expected UnknownField, got {other:?}"),
     }
     let status: String =
@@ -553,7 +602,7 @@ fn should_report_the_field_when_a_rejected_assertion_names_an_unknown_one() {
 }
 
 #[test]
-fn should_fail_to_read_a_label_when_the_stored_text_is_not_a_term() {
+fn should_refuse_a_label_when_raw_sql_writes_text_outside_the_vocabulary() {
     let (_dir, mut store, raw) = store_on_disk();
     let a = work(&mut store, "W1", "A", None);
     let b = work(&mut store, "W2", "B", None);
