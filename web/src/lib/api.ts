@@ -18,7 +18,6 @@ import type {
   ReadingStatus,
   WorkCard,
   WorkDetail,
-  WorkHistory,
   WorkId,
 } from "../types";
 
@@ -95,8 +94,8 @@ function queryString(entries: Record<string, string | undefined>): string {
   return text === "" ? "" : `?${text}`;
 }
 
-async function sendWithoutBody(path: string, method: "PUT" | "DELETE"): Promise<void> {
-  const response = await fetch(path, { method, headers: { Accept: "application/json" } });
+async function sendDelete(path: string): Promise<void> {
+  const response = await fetch(path, { method: "DELETE", headers: { Accept: "application/json" } });
   if (!response.ok) throw await apiError(response);
 }
 
@@ -117,8 +116,6 @@ export const api = {
       if (page.items.length === 0 || entries.length >= page.total) return entries;
     }
   },
-  searchWorks: (q: string, limit = 20, signal?: AbortSignal): Promise<Paged<WorkCard>> =>
-    request(`/api/works${queryString({ q, limit: String(limit) })}`, { signal }),
   work: (work: WorkId, signal?: AbortSignal): Promise<WorkDetail> =>
     request(`/api/works/${work}`, { signal }),
   references: (work: WorkId, offset = 0, limit = 50, signal?: AbortSignal): Promise<Paged<WorkCard>> =>
@@ -129,8 +126,6 @@ export const api = {
     request(`/api/works/${work}/neighbourhood${queryString({ hops: String(hops), limit: String(limit) })}`, { signal }),
   setReadingState: (work: WorkId, status: ReadingStatus): Promise<ReadingState> =>
     request(`/api/works/${work}/reading-state`, { method: "PUT", body: JSON.stringify({ status }) }),
-  workHistory: (work: WorkId, signal?: AbortSignal): Promise<WorkHistory> =>
-    request(`/api/works/${work}/history`, { signal }),
   copy: (copy: CopyId, signal?: AbortSignal): Promise<CopyDetail> =>
     request(`/api/copies/${copy}`, { signal }),
   /** The URL pdf.js reads the file from. */
@@ -144,7 +139,7 @@ export const api = {
     request(`/api/copies/${copy}/highlights`, { signal }),
   createHighlight: (copy: CopyId, highlight: NewHighlight): Promise<Highlight> =>
     request(`/api/copies/${copy}/highlights`, { method: "POST", body: JSON.stringify(highlight) }),
-  deleteHighlight: (highlight: HighlightId): Promise<void> => sendWithoutBody(`/api/highlights/${highlight}`, "DELETE"),
+  deleteHighlight: (highlight: HighlightId): Promise<void> => sendDelete(`/api/highlights/${highlight}`),
   postHistoryEvents: (events: HistoryEventInput[]): Promise<HistoryIngestResult> =>
     request("/api/history/events", { method: "POST", body: JSON.stringify({ events }) }),
   history: (query: HistoryQuery = {}, signal?: AbortSignal): Promise<HistoryTimeline> =>

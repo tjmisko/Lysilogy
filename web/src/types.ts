@@ -160,17 +160,6 @@ export type NoteDocument = { filename: string; text: string; revision: string | 
 
 export type Position = { copy: CopyId; page: number; at: string };
 
-export type WorkHistory = {
-  work: WorkId;
-  first_seen: string | null;
-  last_seen: string | null;
-  opens: number;
-  dwell_ms: number;
-  position: Position | null;
-};
-
-export type Tag = { id: TagId; name: string; color: string; work_count: number; created_at: string; updated_at: string };
-
 /** A rectangle in PDF points from the page's top left. */
 export type TextRect = { x_min: number; y_min: number; x_max: number; y_max: number };
 
