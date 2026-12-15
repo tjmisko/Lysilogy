@@ -1,0 +1,38 @@
+# Lysilogy
+
+A keyboard-first atlas and reader for research literatures. A Rust backend (one crate)
+serves a React frontend in `web/`. Read `docs/plan.md` before starting work; it holds the
+phases, their exit checks, and the decisions behind them.
+
+## Hard rules
+
+- **Size budget: 12,000 lines of production Rust**, tests excluded. Before adding a module,
+  check `tokei src` and say how many lines the change adds. Going over the budget means
+  stopping to rethink, not raising it.
+- **One store:** a single SQLite file. No Postgres, no per-paper JSON files as a source of truth.
+- **One model provider:** the Anthropic Messages API over HTTP. No Codex or Claude CLI
+  subprocesses, no heuristic stand-in for model output.
+- **Fetch before parsing.** If OpenAlex, Crossref or a model reading the page can supply a
+  fact, do not write a deterministic parser for it.
+- **No scaffolding around model output** (self-check passes, repair loops, plausibility
+  retries) until a measured failure on real papers calls for it. Run new model fields
+  against real papers before building on them.
+
+## Legacy code
+
+The first version is archived at `~/Projects/Lysilogy-legacy`
+(github.com/tjmisko/lysilogy-legacy). Port from it only the modules listed under
+"Ported from legacy" in `docs/plan.md`, by copying and trimming files. Name the source path
+and commit in the commit message. Do not port its tests wholesale; keep the ones that cover
+behavior we still have.
+
+## Commands
+
+```sh
+cargo build
+cargo test
+cargo clippy --all-targets
+cd web && npm ci && npm run build
+```
+
+When changing non-Rust files that the server serves, rebuild `web/` (`npm run build`).
