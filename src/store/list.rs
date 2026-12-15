@@ -423,8 +423,8 @@ impl Store {
     /// its kind is refused with the cycle.
     pub fn add_list_edge(&mut self, list: ListId, edge: ListEdge) -> Result<ListEdge> {
         let tx = self.db.transaction()?;
-        let members: HashSet<ListNodeId> = node_ids(&tx, list)?.into_iter().collect();
         summary(&tx, list)?;
+        let members: HashSet<ListNodeId> = node_ids(&tx, list)?.into_iter().collect();
         for node in [edge.from, edge.to] {
             if !members.contains(&node) {
                 return Err(Error::NotFound { record: Record::ListNode, id: node.0 });
@@ -446,6 +446,7 @@ impl Store {
     }
 
     pub fn remove_list_edge(&mut self, list: ListId, edge: ListEdge) -> Result<()> {
+        summary(&self.db, list)?;
         let removed = self.db.execute(
             "DELETE FROM list_edge WHERE list_id = ?1 AND from_node = ?2 AND to_node = ?3 AND kind = ?4",
             params![list, edge.from, edge.to, edge.kind],

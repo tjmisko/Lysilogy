@@ -396,7 +396,7 @@ impl Store {
                 },
                 (None, Some(copy)) => {
                     let card = self.copy_card(copy)?;
-                    let title = file_stem(&card.path);
+                    let title = card.path.stem().to_owned();
                     LibraryEntry { title, work: None, copies: vec![card], reading_state: None }
                 }
                 (None, None) => continue,
@@ -423,6 +423,7 @@ impl Store {
             })?;
         let total = match rows.first() {
             Some(row) => row.1,
+            None if paging.offset == 0 => 0,
             None => count(
                 &self.db,
                 &format!("SELECT COUNT(*) FROM work w WHERE {condition}"),
@@ -647,12 +648,6 @@ impl Store {
     }
 }
 
-/// The file name without its directory or extension.
-fn file_stem(path: &LibraryPath) -> String {
-    let name = path.as_str().rsplit('/').next().unwrap_or(path.as_str());
-    name.rsplit_once('.').map_or(name, |(stem, _)| stem).to_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,15 +658,5 @@ mod tests {
         assert_eq!(search.patterns, ["%100\\%%", "%snake\\_case%", "%\\\\x%"]);
         assert!(Search::new(" \t ").patterns.is_empty());
         assert_eq!(Search::new(&"a ".repeat(20)).patterns.len(), MAX_TERMS);
-    }
-
-    #[test]
-    fn should_strip_directory_and_extension_when_titling_a_file() {
-        assert_eq!(
-            file_stem(&"Fetched/Smith - 2020 - On Things.pdf".parse().unwrap()),
-            "Smith - 2020 - On Things"
-        );
-        assert_eq!(file_stem(&"noext".parse().unwrap()), "noext");
-        assert_eq!(file_stem(&"a.b.c.pdf".parse().unwrap()), "a.b.c");
     }
 }

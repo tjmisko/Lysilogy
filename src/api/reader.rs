@@ -13,8 +13,8 @@ use super::error::ApiError;
 use super::notes::{NoteDocument, NoteTemplate, NotesError, VimrcDocument, read_vimrc};
 use super::{AppState, JsonBody, PathParam, QueryParams};
 use crate::model::{
-    ContentHash, CopyId, EventKind, HighlightId, HighlightKind, ListId, NotePath, PageNumber, ReadingStatus,
-    SessionId, Timestamp, WordIndex, WorkId,
+    ContentHash, CopyId, EventId, EventKind, HighlightId, NotePath, PageNumber, ReadingStatus, Timestamp,
+    WorkId,
 };
 use crate::store::{
     EventsRecorded, Highlight, HistoryQuery, InspectedWork, NewEvent, NewHighlight, PageWords, Position,
@@ -75,36 +75,14 @@ pub async fn highlights(
     Ok(Json(state.db.read(move |store| store.highlights(copy)).await?))
 }
 
-/// A highlight over the copy's words `start_word` through `end_word`, on one page.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HighlightBody {
-    start_word: WordIndex,
-    end_word: WordIndex,
-    #[serde(default = "note_kind")]
-    kind: HighlightKind,
-    #[serde(default)]
-    note: String,
-}
-
-const fn note_kind() -> HighlightKind {
-    HighlightKind::Note
-}
-
 pub async fn add_highlight(
     State(state): State<AppState>,
     PathParam(copy): PathParam<CopyId>,
-    JsonBody(body): JsonBody<HighlightBody>,
+    JsonBody(new): JsonBody<NewHighlight>,
 ) -> Result<(StatusCode, Json<Highlight>), ApiError> {
-    if body.note.len() > MAX_HIGHLIGHT_NOTE_BYTES {
+    if new.note.len() > MAX_HIGHLIGHT_NOTE_BYTES {
         return Err(ApiError::bad_request("note_too_large", "a highlight's note must be at most 64 KiB"));
     }
-    let new = NewHighlight {
-        start_word: body.start_word,
-        end_word: body.end_word,
-        kind: body.kind,
-        note: body.note,
-    };
     let highlight = state.db.write(move |store| store.add_highlight(copy, &new)).await?;
     Ok((StatusCode::CREATED, Json(highlight)))
 }
@@ -152,27 +130,23 @@ pub async fn work_history(
     Ok(Json(state.db.read(move |store| store.work_history(work)).await?))
 }
 
-/// The copy's note file: the one recorded for its work, or one named after the file.
-/// With `claim`, a work without a recorded note records this one, so the note stays
-/// with the work when its file moves.
+/// The copy's note file and the template a new one starts from. With `claim`, a work
+/// without a recorded note records this one.
 async fn note_for(state: &AppState, copy: CopyId, claim: bool) -> Result<(NotePath, NoteTemplate), ApiError> {
-    let card = state.db.read(move |store| store.copy_card(copy)).await?;
-    let named = NotePath::for_file(&card.path);
-    let path = match card.work {
-        Some(work) if claim => {
-            let named = named.clone();
-            state.db.write(move |store| store.claim_note_path(work, &named)).await?
-        }
-        Some(work) => state.db.read(move |store| store.note_path(work)).await?.unwrap_or(named),
-        None => named,
+    let (card, path) = if claim {
+        state.db.write(move |store| store.claim_copy_note(copy)).await?
+    } else {
+        state.db.read(move |store| store.copy_note(copy)).await?
     };
     let file = std::path::absolute(state.library.join(card.path.as_str()))
         .map_err(|error| ApiError::io(state.library.as_path(), error))?;
     let source_url =
         reqwest::Url::from_file_path(&file).map_or_else(|()| file.display().to_string(), String::from);
-    let source_title = card.path.as_str().rsplit('/').next().unwrap_or_default();
-    let source_title = source_title.rsplit_once('.').map_or(source_title, |(stem, _)| stem).to_owned();
-    let template = NoteTemplate { created_at: chrono::Local::now().fixed_offset(), source_title, source_url };
+    let template = NoteTemplate {
+        created_at: chrono::Local::now().fixed_offset(),
+        source_title: card.path.stem().to_owned(),
+        source_url,
+    };
     Ok((path, template))
 }
 
@@ -213,7 +187,7 @@ pub async fn save_note(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenNoteBody {
-    created_at: Option<String>,
+    created_at: Option<DateTime<FixedOffset>>,
 }
 
 pub async fn open_note(
@@ -221,14 +195,8 @@ pub async fn open_note(
     PathParam(copy): PathParam<CopyId>,
     JsonBody(body): JsonBody<OpenNoteBody>,
 ) -> Result<Json<NoteDocument>, ApiError> {
-    let created_at = match body.created_at.as_deref() {
-        Some(text) => Some(DateTime::<FixedOffset>::parse_from_rfc3339(text).map_err(|_| {
-            ApiError::bad_request("invalid_body", "created_at must be an RFC 3339 time with an offset")
-        })?),
-        None => None,
-    };
     let (path, mut template) = note_for(&state, copy, true).await?;
-    if let Some(created_at) = created_at {
+    if let Some(created_at) = body.created_at {
         template.created_at = created_at;
     }
     Ok(Json(on_notes(&state, move |notes| notes.open(&path, &template)).await?))
@@ -240,11 +208,12 @@ pub async fn vimrc(State(state): State<AppState>) -> Result<Response, ApiError> 
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(document)).into_response())
 }
 
-/// `?before=&kinds=a,b&q=&limit=`
+/// `?before=&before_event=&kinds=a,b&q=&limit=`
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryParams {
     before: Option<Timestamp>,
+    before_event: Option<EventId>,
     kinds: Option<String>,
     q: Option<String>,
     limit: Option<u32>,
@@ -267,6 +236,7 @@ pub async fn history(
         .collect::<Result<Vec<_>, _>>()?;
     let query = HistoryQuery {
         before: params.before,
+        before_event: params.before_event,
         kinds,
         search: Search::new(params.q.as_deref().unwrap_or_default()),
         limit: params.limit.unwrap_or(DEFAULT_HISTORY).clamp(1, MAX_HISTORY),
@@ -291,23 +261,8 @@ pub async fn inspected(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EventBody {
-    at: Timestamp,
-    session: SessionId,
-    client_seq: u32,
-    kind: EventKind,
-    work: Option<WorkId>,
-    copy: Option<CopyId>,
-    list: Option<ListId>,
-    page: Option<PageNumber>,
-    dwell_ms: Option<u32>,
-    payload: Option<serde_json::Map<String, serde_json::Value>>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct EventsBody {
-    events: Vec<EventBody>,
+    events: Vec<NewEvent>,
 }
 
 /// `POST /api/history/events`. The body is JSON whatever its content type, because
@@ -324,21 +279,5 @@ pub async fn record_events(
             format!("send at most {MAX_EVENTS} events at once"),
         ));
     }
-    let events: Vec<NewEvent> = body
-        .events
-        .into_iter()
-        .map(|event| NewEvent {
-            at: event.at,
-            session: event.session,
-            client_seq: event.client_seq,
-            kind: event.kind,
-            work: event.work,
-            copy: event.copy,
-            list: event.list,
-            page: event.page,
-            dwell_ms: event.dwell_ms,
-            payload: event.payload,
-        })
-        .collect();
-    Ok(Json(state.db.write(move |store| store.record_events(&events)).await?))
+    Ok(Json(state.db.write(move |store| store.record_events(&body.events)).await?))
 }

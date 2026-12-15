@@ -22,7 +22,7 @@ const PDF_BYTES: usize = 1000;
 
 struct Fixture {
     app: Router,
-    library: TempDir,
+    _library: TempDir,
     notes: TempDir,
     _web: TempDir,
     _outside: TempDir,
@@ -142,7 +142,7 @@ fn fixture() -> Fixture {
     let app = api::router(Db::single(store), config);
     Fixture {
         app,
-        library,
+        _library: library,
         notes,
         _web: web,
         _outside: outside,
@@ -552,39 +552,93 @@ async fn should_conflict_when_the_note_changed_outside_the_editor() {
     assert_error(&bad_revision, StatusCode::BAD_REQUEST, "invalid_body");
 }
 
+/// A router over `store` with its own library and notes directories.
+fn notes_app(store: Store) -> (Router, TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        library: dir.path().join("library"),
+        notes: dir.path().join("Notes"),
+        vimrc: dir.path().join(".vimrc"),
+        web: None,
+    };
+    (api::router(Db::single(store), config), dir)
+}
+
+fn titled_work(store: &mut Store, title: &str) -> WorkId {
+    store.upsert_work(&NewWork { title: title.into(), ..NewWork::default() }, Source::User).unwrap()
+}
+
 #[tokio::test]
 async fn should_keep_a_works_note_when_its_file_moves() {
-    let f = fixture();
-    let uri = format!("/api/copies/{}/note", f.copy.0);
-    with_json(&f.app, Method::PUT, &uri, &json!({"text": "Kept", "revision": null})).await;
-    // Saving recorded the note for the work. Now the file moves to another name.
-    std::fs::rename(f.library.path().join("Ada - Attention.pdf"), f.library.path().join("Renamed.pdf"))
-        .unwrap();
+    let mut store = Store::open_in_memory().unwrap();
+    let work = titled_work(&mut store, "T");
+    let copy = add_copy(&mut store, 1, "Old Name.pdf");
+    store.set_identification(copy, Identification::Doi, Some(work)).unwrap();
+    // The first save records the note for the work; then ingest sees the file renamed.
+    store.claim_copy_note(copy).unwrap();
     let moved = NewCopy {
         hash: ContentHash::from_digest([1; 32]),
-        path: "Renamed.pdf".parse::<LibraryPath>().unwrap(),
+        path: "New Name.pdf".parse::<LibraryPath>().unwrap(),
         format: CopyFormat::Pdf,
         stamp: FileStamp { size: PDF_BYTES as u64, modified_ns: 2 },
     };
-    // The router owns the store, so this test checks the note path rule through a
-    // second router over a store that records the move.
-    let mut store = Store::open_in_memory().unwrap();
-    let work = store.upsert_work(&NewWork { title: "T".into(), ..NewWork::default() }, Source::User).unwrap();
-    let copy = store.record_copy(&moved, |_| false).unwrap().0;
-    store.set_identification(copy, Identification::Doi, Some(work)).unwrap();
-    store.claim_note_path(work, &"Ada - Attention.md".parse().unwrap()).unwrap();
-    let config = Config {
-        library: f.library.path().to_owned(),
-        notes: f.notes.path().join("Notes"),
-        vimrc: f.notes.path().join(".vimrc"),
-        web: None,
-    };
-    let app = api::router(Db::single(store), config);
+    assert_eq!(store.record_copy(&moved, |_| false).unwrap().0, copy);
+    let (app, _dir) = notes_app(store);
     let note = get(&app, &format!("/api/copies/{}/note", copy.0)).await.json();
+    assert_eq!(note["filename"], "Old Name.md");
+}
+
+#[tokio::test]
+async fn should_share_one_note_when_a_work_has_two_copies() {
+    let mut store = Store::open_in_memory().unwrap();
+    let work = titled_work(&mut store, "T");
+    let preprint = add_copy(&mut store, 1, "Preprint.pdf");
+    let published = add_copy(&mut store, 2, "Published.pdf");
+    for copy in [preprint, published] {
+        store.set_identification(copy, Identification::Doi, Some(work)).unwrap();
+    }
+    let (app, _dir) = notes_app(store);
+    let uri = format!("/api/copies/{}/note", preprint.0);
+    with_json(&app, Method::PUT, &uri, &json!({"text": "Shared", "revision": null})).await;
+    let other = get(&app, &format!("/api/copies/{}/note", published.0)).await.json();
+    assert_eq!((other["filename"].as_str(), other["text"].as_str()), (Some("Preprint.md"), Some("Shared")));
+}
+
+#[tokio::test]
+async fn should_give_a_copy_its_own_note_when_another_work_holds_the_files_note_name() {
+    let mut store = Store::open_in_memory().unwrap();
+    let first = titled_work(&mut store, "First");
+    let second = titled_work(&mut store, "Second");
+    // The first work's file was once `Paper.pdf` and kept its note; a new `Paper.pdf`
+    // now belongs to the second work.
+    let old = add_copy(&mut store, 1, "Paper.pdf");
+    store.set_identification(old, Identification::Doi, Some(first)).unwrap();
+    store.claim_copy_note(old).unwrap();
+    let moved = NewCopy {
+        hash: ContentHash::from_digest([1; 32]),
+        path: "Elsewhere.pdf".parse::<LibraryPath>().unwrap(),
+        format: CopyFormat::Pdf,
+        stamp: FileStamp { size: PDF_BYTES as u64, modified_ns: 2 },
+    };
+    store.record_copy(&moved, |_| false).unwrap();
+    let new = add_copy(&mut store, 2, "Paper.pdf");
+    store.set_identification(new, Identification::Doi, Some(second)).unwrap();
+    let lone = add_copy(&mut store, 3, "Fetched/Paper.pdf");
+    let (app, dir) = notes_app(store);
+    let first_uri = format!("/api/copies/{}/note", old.0);
+    with_json(&app, Method::PUT, &first_uri, &json!({"text": "First's notes", "revision": null})).await;
+    let uri = format!("/api/copies/{}/note", new.0);
+    let read = get(&app, &uri).await.json();
     assert_eq!(
-        (note["filename"].as_str(), note["text"].as_str()),
-        (Some("Ada - Attention.md"), Some("Kept"))
+        (read["filename"].as_str(), read["text"].as_str()),
+        (Some(&*format!("Paper (copy {}).md", new.0)), Some(""))
     );
+    let saved =
+        with_json(&app, Method::PUT, &uri, &json!({"text": "Second's notes", "revision": null})).await;
+    assert_eq!(saved.status, StatusCode::OK, "{:?}", saved.body);
+    assert_eq!(std::fs::read_to_string(dir.path().join("Notes/Paper.md")).unwrap(), "First's notes");
+    let lone_note = get(&app, &format!("/api/copies/{}/note", lone.0)).await.json();
+    assert_eq!(lone_note["filename"], "Fetched/Paper.md", "another directory is another name");
 }
 
 #[tokio::test]
@@ -661,12 +715,38 @@ async fn should_record_beacon_events_once_and_group_history_by_session() {
     assert_eq!(only_search["sessions"][0]["session"], "tab-b");
     let limited = get(&f.app, "/api/history?limit=1").await.json();
     assert_eq!(limited["next_before"], "2026-12-15T10:05:00.000Z");
-    let older = get(&f.app, "/api/history?before=2026-12-15T10:05:00.000Z").await.json();
+    let next = format!(
+        "before={}&before_event={}",
+        limited["next_before"].as_str().unwrap(),
+        limited["next_before_event"]
+    );
+    let older = get(&f.app, &format!("/api/history?{next}")).await.json();
     assert_eq!(older["sessions"][0]["events"][0]["kind"], "search_run");
     let position = get(&f.app, &format!("/api/copies/{}/position", f.copy.0)).await.json();
     assert_eq!(position["page"], 2);
     let history = get(&f.app, &format!("/api/works/{}/history", f.attention.0)).await.json();
     assert_eq!((history["opens"].as_u64(), history["position"]["page"].as_u64()), (Some(1), Some(2)));
+}
+
+#[tokio::test]
+async fn should_page_through_every_event_when_several_share_a_millisecond() {
+    let f = fixture();
+    let at = "2026-12-15T10:00:00.000Z";
+    let events: Vec<Value> = (0..5).map(|seq| event("tab", seq, at, "view_changed", None, None)).collect();
+    with_json(&f.app, Method::POST, "/api/history/events", &json!({ "events": events })).await;
+    let mut seen = Vec::new();
+    let mut uri = "/api/history?limit=2".to_owned();
+    loop {
+        let page = get(&f.app, &uri).await.json();
+        for session in page["sessions"].as_array().unwrap() {
+            seen.extend(
+                session["events"].as_array().unwrap().iter().map(|e| e["client_seq"].as_u64().unwrap()),
+            );
+        }
+        let Some(before) = page["next_before"].as_str() else { break };
+        uri = format!("/api/history?limit=2&before={before}&before_event={}", page["next_before_event"]);
+    }
+    assert_eq!(seen, [4, 3, 2, 1, 0]);
 }
 
 #[tokio::test]
@@ -694,7 +774,13 @@ async fn should_refuse_events_when_malformed_or_too_many() {
         json!({"events": [event("s", 0, "2026-12-15T10:00:00Z", "paper_left", Some(CopyId(999)), None)]}),
     )
     .await;
-    assert_error(&dangling, StatusCode::UNPROCESSABLE_ENTITY, "constraint_violation");
+    assert_eq!(
+        dangling.json(),
+        json!({"accepted": 1, "duplicates": 0}),
+        "a stale ID does not lose the batch"
+    );
+    let recorded = get(&f.app, "/api/history").await.json();
+    assert!(recorded["sessions"][0]["events"][0]["copy"].is_null());
     assert_error(&get(&f.app, "/api/history?kinds=nope").await, StatusCode::BAD_REQUEST, "invalid_query");
 }
 
@@ -791,6 +877,11 @@ async fn should_refuse_list_changes_that_break_its_rules() {
     let other = with_json(&f.app, Method::POST, "/api/lists", &json!({"name": "Other"})).await.json();
     let foreign = format!("/api/lists/{}/nodes/{}", other["list"]["id"], node["id"]);
     assert_error(&delete(&f.app, &foreign).await, StatusCode::NOT_FOUND, "list_node_not_found");
+    let edge = json!({"from": node["id"], "to": node["id"], "kind": "covers"});
+    for method in [Method::POST, Method::DELETE] {
+        let missing = with_json(&f.app, method, "/api/lists/999/edges", &edge).await;
+        assert_error(&missing, StatusCode::NOT_FOUND, "list_not_found");
+    }
 }
 
 #[tokio::test]

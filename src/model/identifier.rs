@@ -6,6 +6,8 @@ use std::hash::Hash;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
+use super::row::CopyId;
+
 /// Text that does not parse as the identifier it was meant to be.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{input:?} is not a valid {kind}: {problem}")]
@@ -443,6 +445,24 @@ impl LibraryPath {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The path without the file's extension: `Fetched/paper.v2.pdf` gives
+    /// `Fetched/paper.v2`. A name whose only dot leads it (`.hidden`) has no extension.
+    #[must_use]
+    pub fn without_extension(&self) -> &str {
+        let name_start = self.0.rfind('/').map_or(0, |slash| slash + 1);
+        match self.0[name_start..].rfind('.') {
+            Some(dot) if dot > 0 => &self.0[..name_start + dot],
+            _ => &self.0,
+        }
+    }
+
+    /// The file's name without its directory or extension.
+    #[must_use]
+    pub fn stem(&self) -> &str {
+        let path = self.without_extension();
+        path.rsplit('/').next().unwrap_or(path)
+    }
 }
 
 impl fmt::Display for LibraryPath {
@@ -477,13 +497,14 @@ impl NotePath {
     /// The note for a library file: `papers/Smith.pdf` becomes `papers/Smith.md`.
     #[must_use]
     pub fn for_file(file: &LibraryPath) -> Self {
-        let path = file.as_str();
-        let name_start = path.rfind('/').map_or(0, |slash| slash + 1);
-        let stem_end = match path[name_start..].rfind('.') {
-            Some(dot) if dot > 0 => name_start + dot,
-            _ => path.len(),
-        };
-        Self(format!("{}.md", &path[..stem_end]))
+        Self(format!("{}.md", file.without_extension()))
+    }
+
+    /// The note for one copy, for when another work already holds the file's own note:
+    /// `papers/Smith.pdf` of copy 12 becomes `papers/Smith (copy 12).md`.
+    #[must_use]
+    pub fn for_copy(file: &LibraryPath, copy: CopyId) -> Self {
+        Self(format!("{} (copy {copy}).md", file.without_extension()))
     }
 
     #[must_use]
@@ -832,6 +853,18 @@ mod tests {
         assert_eq!(note("v1.2/paper"), "v1.2/paper.md");
         assert_eq!(note("a/.hidden"), "a/.hidden.md");
         assert_eq!(note("Paper.v2.epub"), "Paper.v2.md");
+        let copy = NotePath::for_copy(&"Fetched/Paper.pdf".parse().unwrap(), CopyId(12));
+        assert_eq!(copy.to_string(), "Fetched/Paper (copy 12).md");
+    }
+
+    #[test]
+    fn should_drop_the_directory_and_extension_when_taking_a_files_stem() {
+        let stem = |path: &str| path.parse::<LibraryPath>().unwrap().stem().to_owned();
+        assert_eq!(stem("Fetched/Smith - 2020 - On Things.pdf"), "Smith - 2020 - On Things");
+        assert_eq!(stem("noext"), "noext");
+        assert_eq!(stem("a.b.c.pdf"), "a.b.c");
+        assert_eq!(stem("v1.2/paper"), "paper");
+        assert_eq!(stem("a/.hidden"), ".hidden");
     }
 
     #[test]

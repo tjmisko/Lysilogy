@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use super::browse::{ReadingState, reading_state};
+use super::browse::{CopyCard, ReadingState, reading_state};
 use super::copy::page_text;
 use super::{Error, Record, Result, Search, Store};
 use crate::model::{
@@ -50,16 +50,26 @@ pub struct Highlight {
     pub passage: Passage,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A highlight over the copy's words `start_word` through `end_word`, on one page.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NewHighlight {
     pub start_word: WordIndex,
     pub end_word: WordIndex,
+    #[serde(default = "note_kind")]
     pub kind: HighlightKind,
+    #[serde(default)]
     pub note: String,
 }
 
-/// One reader action as the browser reports it.
-#[derive(Debug, Clone, PartialEq)]
+const fn note_kind() -> HighlightKind {
+    HighlightKind::Note
+}
+
+/// One reader action as the browser reports it. A work, copy or list that no longer
+/// exists is recorded as absent, so one stale ID does not lose a batch.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NewEvent {
     pub at: Timestamp,
     pub session: SessionId,
@@ -105,16 +115,20 @@ pub struct Session {
     pub events: Vec<Event>,
 }
 
-/// History newest first, grouped by session. `next_before` continues it.
+/// History newest first, grouped by session. `next_before` with `next_before_event`
+/// continues it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Timeline {
     pub sessions: Vec<Session>,
     pub next_before: Option<Timestamp>,
+    pub next_before_event: Option<EventId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HistoryQuery {
+    /// Only events before this time, or at it with a lower ID than `before_event`.
     pub before: Option<Timestamp>,
+    pub before_event: Option<EventId>,
     /// Only these kinds; all kinds when empty.
     pub kinds: Vec<EventKind>,
     /// Terms matched against the work's title and the event's payload.
@@ -362,21 +376,39 @@ impl Store {
         reading_state(&self.db, work)
     }
 
-    /// The note file recorded for a work, which stays put when its file moves.
-    pub fn note_path(&self, work: WorkId) -> Result<Option<NotePath>> {
-        Ok(self
-            .db
-            .query_row("SELECT path FROM note WHERE work_id = ?1", [work], |row| row.get(0))
-            .optional()?)
+    /// A copy and its note file: the one recorded for its work; otherwise the file's own
+    /// name with `.md`, unless another work holds that name, when the copy's ID is added.
+    pub fn copy_note(&self, copy: CopyId) -> Result<(CopyCard, NotePath)> {
+        let card = self.copy_card(copy)?;
+        if let Some(work) = card.work {
+            let recorded: Option<NotePath> = self
+                .db
+                .query_row("SELECT path FROM note WHERE work_id = ?1", [work], |row| row.get(0))
+                .optional()?;
+            if let Some(recorded) = recorded {
+                return Ok((card, recorded));
+            }
+        }
+        let named = NotePath::for_file(&card.path);
+        let held: bool =
+            self.db.query_row("SELECT EXISTS (SELECT 1 FROM note WHERE path = ?1)", [&named], |row| {
+                row.get(0)
+            })?;
+        let path = if held { NotePath::for_copy(&card.path, copy) } else { named };
+        Ok((card, path))
     }
 
-    /// Records a work's note file unless it already has one, and returns the one it has.
-    pub fn claim_note_path(&mut self, work: WorkId, path: &NotePath) -> Result<NotePath> {
-        self.db.execute(
-            "INSERT INTO note (work_id, path) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
-            params![work, path],
-        )?;
-        Ok(self.note_path(work)?.unwrap_or_else(|| path.clone()))
+    /// As `copy_note`, and records the note for the copy's work if it has none, so the
+    /// note stays with the work when its file moves or another copy arrives.
+    pub fn claim_copy_note(&mut self, copy: CopyId) -> Result<(CopyCard, NotePath)> {
+        let (card, path) = self.copy_note(copy)?;
+        if let Some(work) = card.work {
+            self.db.execute(
+                "INSERT INTO note (work_id, path) VALUES (?1, ?2) ON CONFLICT (work_id) DO NOTHING",
+                params![work, path],
+            )?;
+        }
+        Ok((card, path))
     }
 
     /// Records events in one transaction; an event whose session and sequence number
@@ -387,7 +419,8 @@ impl Store {
         {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO event (at, session, client_seq, kind, work_id, copy_id, list_id, page, dwell_ms, payload) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (session, client_seq) DO NOTHING",
+                 VALUES (?1, ?2, ?3, ?4, (SELECT id FROM work WHERE id = ?5), (SELECT id FROM copy WHERE id = ?6), \
+                 (SELECT id FROM list WHERE id = ?7), ?8, ?9, ?10) ON CONFLICT (session, client_seq) DO NOTHING",
             )?;
             for event in events {
                 let payload = event
@@ -433,10 +466,12 @@ impl Store {
         let sql = format!(
             "SELECT e.id, e.at, e.session, e.client_seq, e.kind, e.work_id, w.title, e.copy_id, e.list_id, e.page, \
              e.dwell_ms, e.payload FROM event e LEFT JOIN work w ON w.id = e.work_id \
-             WHERE ({kinds}) AND ({search}) AND (?{before} IS NULL OR e.at < ?{before}) \
+             WHERE ({kinds}) AND ({search}) \
+             AND (?{before} IS NULL OR e.at < ?{before} OR (e.at = ?{before} AND e.id < ?{event})) \
              ORDER BY e.at DESC, e.id DESC LIMIT ?{limit}",
             before = terms + 1,
-            limit = terms + 2,
+            event = terms + 2,
+            limit = terms + 3,
         );
         let mut values: Vec<rusqlite::types::Value> = query
             .search
@@ -449,13 +484,13 @@ impl Store {
                 .before
                 .map_or(rusqlite::types::Value::Null, |at| rusqlite::types::Value::Text(at.to_string())),
         );
+        values.push(query.before_event.map_or(rusqlite::types::Value::Null, |event| event.0.into()));
         values.push(rusqlite::types::Value::Integer(i64::from(query.limit)));
         let mut statement = self.db.prepare(&sql)?;
         let events: Vec<Event> = statement
             .query_map(rusqlite::params_from_iter(values), event)?
             .collect::<rusqlite::Result<_>>()?;
-        let next_before =
-            (events.len() == query.limit as usize).then(|| events.last().map(|e| e.at)).flatten();
+        let next = events.last().filter(|_| events.len() == query.limit as usize).map(|e| (e.at, e.id));
         let mut sessions: Vec<Session> = Vec::new();
         let mut index: HashMap<SessionId, usize> = HashMap::new();
         for event in events {
@@ -473,7 +508,11 @@ impl Store {
             session.started_at = session.started_at.min(at);
             session.events.push(event);
         }
-        Ok(Timeline { sessions, next_before })
+        Ok(Timeline {
+            sessions,
+            next_before: next.map(|(at, _)| at),
+            next_before_event: next.map(|(_, event)| event),
+        })
     }
 
     /// Works inspected in graph views, most recently inspected first.
