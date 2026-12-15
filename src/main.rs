@@ -134,7 +134,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     usage.requests, usage.retries, usage.credits
                 );
             }
-            print_replay(&ingest::replay(&mut store, &options.cache)?);
+            print_replay(&ingest::refresh(&mut store, &options.cache)?);
         }
         Command::Stats => print_stats(&open_store(&config.data)?.stats(CITING_CAP)?),
         Command::Serve => {
@@ -294,6 +294,10 @@ fn print_outcome(outcome: Result<&Outcome, FieldsError>) {
 }
 
 fn print_report(report: &Report) {
+    if let Some(replay) = &report.replay {
+        print!("the OpenAlex mapping changed; ");
+        print_replay(replay);
+    }
     println!(
         "files: {} found, {} new, {} moved; {} extracted",
         report.files, report.added, report.moved, report.extracted

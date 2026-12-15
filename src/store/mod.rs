@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
     AssertionId, CopyId, ListEdgeKind, ListId, ListNodeId, PersonId, SubjectKind, VenueId, WordIndex, WorkId,
@@ -55,7 +55,11 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0005_model_fields.sql"),
     include_str!("../../migrations/0006_batches.sql"),
     include_str!("../../migrations/0007_work_kinds.sql"),
+    include_str!("../../migrations/0008_meta.sql"),
 ];
+
+/// The `meta` key holding the OpenAlex mapping version.
+const OPENALEX_MAPPING_KEY: &str = "openalex_mapping";
 
 /// A kind of row a lookup can fail to find.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,6 +181,24 @@ impl Store {
 
     pub fn schema_version(&self) -> Result<i64> {
         Ok(self.db.pragma_query_value(None, "user_version", |row| row.get(0))?)
+    }
+
+    /// The version of the OpenAlex-to-graph mapping the store's OpenAlex values were last
+    /// derived with, or `None` if none was recorded.
+    pub fn openalex_mapping(&self) -> Result<Option<u32>> {
+        let version: Option<i64> = self
+            .db
+            .query_row("SELECT value FROM meta WHERE key = ?1", [OPENALEX_MAPPING_KEY], |row| row.get(0))
+            .optional()?;
+        Ok(version.map(|version| version as u32))
+    }
+
+    pub fn set_openalex_mapping(&mut self, version: u32) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
+            params![OPENALEX_MAPPING_KEY, version],
+        )?;
+        Ok(())
     }
 
     fn migrate(&mut self) -> Result<()> {

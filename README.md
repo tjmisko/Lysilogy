@@ -77,7 +77,9 @@ The cached responses are the source of every OpenAlex value in the graph. `refre
 each work the graph holds again from its newest cached record (kind, year, venue, authors,
 topics, citation count), with no request; a value you set or rejected stays as it is, and a
 second refresh writes nothing. `--fetch` first refetches the records of the works in your
-library (one free request each), for fresh citation counts.
+library (one free request each), for fresh citation counts. `ingest` runs the same replay by
+itself, before its own work, when the store's values were derived by an older version of
+the OpenAlex mapping (`OPENALEX_MAPPING` in `src/ingest.rs`, bumped whenever it changes).
 
 ## Model fields
 

@@ -96,6 +96,14 @@ wins. When a source repeats its newest value with the same run and passage, noth
 recorded, so re-ingesting is idempotent and does not revive a rejected value. Rejecting an assertion recomputes the column; a title never
 becomes empty, while an optional field clears when no value remains.
 
+OpenAlex values are derived data: the cached responses in `cache/openalex` are their
+source. `ingest::replay` writes every work the graph holds again from its newest cached
+record, through the same code ingest writes with, and sends no request. Writers skip rows
+that would not change, so replaying an unchanged cache twice writes nothing the second time.
+`migrations/0008_meta.sql` adds `meta`, whose `openalex_mapping` key records the mapping
+version the values were derived with; ingest replays the cache when it differs from
+`OPENALEX_MAPPING`, and `lysilogy refresh` replays on demand.
+
 Model runs are recorded in `model_run` (provider, model, task, prompt version, tokens,
 cost, status); that table is also the spend ledger.
 

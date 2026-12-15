@@ -23,6 +23,12 @@ use crate::store::{
     self, CopyChange, CopyFile, NewCopy, NewPerson, NewTopic, NewVenue, NewWork, PageText, Store, WorkIds,
 };
 
+/// The version of the mapping from OpenAlex records to graph values. Bump it whenever
+/// that mapping changes (a vocabulary term, a field read, how a value is written): the
+/// next ingest then replays the response cache so works already in the graph change too.
+/// 2: OpenAlex's full work-type list.
+pub const OPENALEX_MAPPING: u32 = 2;
+
 /// The most DOIs and arXiv IDs from one paper that are looked up.
 const MAX_IDENTIFIER_LOOKUPS: usize = 4;
 /// arXiv's DOIs are this prefix and the arXiv ID.
@@ -57,6 +63,8 @@ pub struct Options {
 /// What one ingest run did.
 #[derive(Debug, Default)]
 pub struct Report {
+    /// The cache replay run first because the mapping version changed.
+    pub replay: Option<Replay>,
     pub files: usize,
     pub added: usize,
     pub moved: usize,
@@ -89,6 +97,9 @@ enum Outcome {
 
 pub async fn run(store: &mut Store, options: &Options) -> Result<Report, IngestError> {
     let mut report = Report::default();
+    if store.openalex_mapping()? != Some(OPENALEX_MAPPING) {
+        report.replay = Some(refresh(store, &options.cache)?);
+    }
     let started = Instant::now();
     record_files(store, options, &mut report)?;
     report.phases.push(("scan and hash", started.elapsed()));
@@ -386,6 +397,14 @@ pub fn replay(store: &mut Store, cache: &Path) -> Result<Replay, IngestError> {
     Ok(replay)
 }
 
+/// Replays the response cache and records that the store's OpenAlex values now follow
+/// `OPENALEX_MAPPING`.
+pub fn refresh(store: &mut Store, cache: &Path) -> Result<Replay, IngestError> {
+    let replayed = replay(store, cache)?;
+    store.set_openalex_mapping(OPENALEX_MAPPING)?;
+    Ok(replayed)
+}
+
 /// Asks OpenAlex again for the record of every work with a copy in the library, replacing
 /// its cached response, so a replay after it carries fresh citation counts. Returns how
 /// many records OpenAlex returned.
@@ -680,5 +699,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let replay = replay(&mut store, &dir.path().join("cache")).unwrap();
         assert_eq!((replay.files, replay.works, replay.rows_written), (0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn should_replay_the_cache_once_when_the_stored_mapping_version_differs() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = graph_work(&mut store, "W1", "Paper");
+        let dir = cache(&[("full.json", full_record(), 10)]);
+        let library = tempfile::tempdir().unwrap();
+        let options = Options {
+            library: library.path().to_owned(),
+            cache: dir.path().to_owned(),
+            contact: None,
+            api_key: None,
+        };
+        assert_eq!(store.openalex_mapping().unwrap(), None);
+        let first = run(&mut store, &options).await.unwrap();
+        assert_eq!(first.replay.map(|replay| replay.works), Some(1));
+        assert_eq!(store.work_card(id).unwrap().kind, Some(WorkKind::ConferencePaper));
+        assert_eq!(store.openalex_mapping().unwrap(), Some(OPENALEX_MAPPING));
+        assert!(run(&mut store, &options).await.unwrap().replay.is_none(), "the same version skips it");
+        store.set_openalex_mapping(OPENALEX_MAPPING - 1).unwrap();
+        let older = run(&mut store, &options).await.unwrap();
+        assert_eq!(older.replay.map(|replay| replay.rows_written), Some(0));
+        assert_eq!(older.usage.requests, 0);
     }
 }
