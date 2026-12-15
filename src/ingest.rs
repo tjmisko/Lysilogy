@@ -444,7 +444,8 @@ mod tests {
         assert_eq!(store.work(id).unwrap().title, "Two");
         let bo = NewPerson { openalex: Some("A2".parse().unwrap()), ..NewPerson::default() };
         let bo = store.upsert_person(&bo).unwrap();
-        let works: Vec<_> = store.author_works(bo).unwrap().into_iter().map(|work| work.title).collect();
+        let works: Vec<_> =
+            store.person_detail(bo, None).unwrap().works.into_iter().map(|work| work.title).collect();
         assert_eq!(works, ["One", "Two"], "the author is kept without the ORCID");
     }
 

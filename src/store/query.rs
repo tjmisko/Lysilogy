@@ -149,15 +149,6 @@ impl Store {
         Ok(found)
     }
 
-    /// A person's works, oldest first.
-    pub fn author_works(&self, person: PersonId) -> Result<Vec<WorkSummary>> {
-        self.collect(
-            "SELECT w.id, w.title, w.year FROM authorship a JOIN work w ON w.id = a.work_id \
-             WHERE a.person_id = ?1 ORDER BY w.year IS NULL, w.year, w.id",
-            &person,
-        )
-    }
-
     /// People who share a work with `person`, most shared works first. With `since`, only
     /// works from that year on count, and works without a year are left out.
     pub fn coauthors(&self, person: PersonId, since: Option<Year>) -> Result<Vec<PersonCount>> {

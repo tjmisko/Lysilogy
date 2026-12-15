@@ -375,7 +375,7 @@ fn should_list_coauthors_by_shared_works_when_filtered_by_year() {
     store.set_authors(new, &[bo, ada, cy]).unwrap();
     store.set_authors(undated, &[ada, cy]).unwrap();
 
-    let titles: Vec<_> = store.author_works(ada).unwrap().into_iter().map(|w| w.title).collect();
+    let titles: Vec<_> = store.person_detail(ada, None).unwrap().works.into_iter().map(|w| w.title).collect();
     assert_eq!(titles, ["Old", "New", "Undated"]);
 
     let all: Vec<_> =
@@ -398,7 +398,40 @@ fn should_keep_the_first_position_when_an_author_is_listed_twice() {
     assert_eq!(coauthors.len(), 1);
     assert_eq!(coauthors[0].work_count, 1);
     store.set_authors(paper, &[]).unwrap();
-    assert!(store.author_works(ada).unwrap().is_empty());
+    assert!(store.person_detail(ada, None).unwrap().works.is_empty());
+}
+
+#[test]
+fn should_keep_library_works_then_the_most_cited_when_a_person_has_too_many_works() {
+    let (_dir, mut store, raw) = store_on_disk();
+    let ada = person(&mut store, "A1", "Ada");
+    let mut works = Vec::new();
+    for at in 0..502_u32 {
+        let new = NewWork {
+            ids: WorkIds { openalex: Some(id(&format!("W{}", at + 1))), ..WorkIds::default() },
+            title: format!("Cited {at}"),
+            year: Some(Year(2000 + (at % 20) as i32)),
+            cited_by_count: Some(at),
+            ..NewWork::default()
+        };
+        let work = store.upsert_work(&new, Source::OpenAlex).unwrap();
+        store.set_authors(work, &[ada]).unwrap();
+        works.push(work);
+    }
+    raw.execute(
+        "INSERT INTO copy (work_id, sha256, path, format, added_at) VALUES (?1, 'h', 'a.pdf', 'pdf', 'now')",
+        [works[0]],
+    )
+    .unwrap();
+
+    let detail = store.person_detail(ada, None).unwrap();
+    assert_eq!(detail.work_total, 502);
+    assert_eq!(detail.works.len(), 500);
+    let kept: Vec<_> = detail.works.iter().map(|card| card.id).collect();
+    assert!(kept.contains(&works[0]), "the uncited library work is kept");
+    assert!(!kept.contains(&works[1]) && !kept.contains(&works[2]), "the two least cited others are cut");
+    let years: Vec<_> = detail.works.iter().map(|card| card.year).collect();
+    assert!(years.is_sorted(), "oldest first");
 }
 
 /// Ada wrote W1 (2010, journal), W2 and W3 (2020, journal and other) and W4 (undated, no

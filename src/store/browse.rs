@@ -19,14 +19,15 @@ const CARD_AUTHORS: u32 = 5;
 /// Search terms beyond this many are ignored.
 const MAX_TERMS: usize = 8;
 /// The most works a person read returns: library works first, then the most cited.
-pub const MAX_PERSON_WORKS: u32 = 500;
+const MAX_PERSON_WORKS: u32 = 500;
 /// The most co-authors a person read returns.
-pub const MAX_COAUTHORS: usize = 100;
+const MAX_COAUTHORS: usize = 100;
 /// The most venues a person read returns.
-pub const MAX_PERSON_VENUES: u32 = 50;
-/// The most library works and frequent authors a venue read returns.
-pub const MAX_VENUE_LIBRARY_WORKS: u32 = 200;
-pub const MAX_VENUE_AUTHORS: u32 = 50;
+const MAX_PERSON_VENUES: u32 = 50;
+/// The most library works a venue read returns.
+const MAX_VENUE_LIBRARY_WORKS: u32 = 200;
+/// The most frequent authors a venue read returns.
+const MAX_VENUE_AUTHORS: u32 = 50;
 
 /// A window into a long result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
