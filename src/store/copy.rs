@@ -5,7 +5,9 @@ use std::fmt::Write;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Result, Store};
-use crate::model::{ContentHash, CopyFormat, CopyId, Identification, PageNumber, Rect, Term, WorkId};
+use crate::model::{
+    ContentHash, CopyFormat, CopyId, Identification, LibraryPath, PageNumber, Rect, Term, WorkId,
+};
 
 /// Bytes per word in a page's `boxes`: four u16 coordinates.
 const BOX_BYTES: usize = 8;
@@ -22,8 +24,7 @@ pub struct FileStamp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewCopy {
     pub hash: ContentHash,
-    /// The path relative to the library root.
-    pub path: String,
+    pub path: LibraryPath,
     pub format: CopyFormat,
     pub stamp: FileStamp,
 }
@@ -33,17 +34,20 @@ pub struct NewCopy {
 pub enum CopyChange {
     /// No copy had this content.
     Added,
-    /// A copy had this content at another path.
-    Moved { from: String },
+    /// A copy had this content at another path, which is gone from the library.
+    Moved { from: LibraryPath },
     /// The copy was already at this path; only its stamp changed.
     Restamped,
+    /// The same content is also at another path that is still in the library. The copy
+    /// stays where it was.
+    Duplicate { of: LibraryPath },
 }
 
 /// A copy and where it is in the library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyFile {
     pub id: CopyId,
-    pub path: String,
+    pub path: LibraryPath,
 }
 
 /// The PDF's page count and info dictionary.
@@ -82,11 +86,12 @@ pub struct Stats {
     pub pdf_copies: u32,
     pub epub_copies: u32,
     pub extracted: u32,
-    pub extract_failures: Vec<(String, String)>,
+    /// Each copy Poppler could not read, with the error.
+    pub extract_failures: Vec<(LibraryPath, String)>,
     pub pages: u32,
     pub words: u64,
     pub identified_by: Vec<(Identification, u32)>,
-    pub unidentified: Vec<String>,
+    pub unidentified: Vec<LibraryPath>,
     pub library_works: u32,
     pub works: u32,
     pub people: u32,
@@ -128,7 +133,7 @@ fn page_text(row: &rusqlite::Row) -> rusqlite::Result<PageText> {
 
 impl Store {
     /// The newest copy recorded at `path`, with the stamp it had when hashed.
-    pub fn copy_at(&self, path: &str) -> Result<Option<(CopyId, Option<FileStamp>)>> {
+    pub fn copy_at(&self, path: &LibraryPath) -> Result<Option<(CopyId, Option<FileStamp>)>> {
         let found = self
             .db
             .query_row(
@@ -147,17 +152,26 @@ impl Store {
     }
 
     /// Records a hashed file. A copy with the same content keeps its row, so a moved
-    /// file keeps its extraction and identification.
-    pub fn record_copy(&mut self, copy: &NewCopy) -> Result<(CopyId, CopyChange)> {
+    /// file keeps its extraction and identification. `listed` says whether a path is
+    /// still in the library: content found at two listed paths is a duplicate, and the
+    /// copy keeps its first path.
+    pub fn record_copy(
+        &mut self,
+        copy: &NewCopy,
+        listed: impl Fn(&LibraryPath) -> bool,
+    ) -> Result<(CopyId, CopyChange)> {
         let NewCopy { hash, path, format, stamp } = copy;
         let size = stamp.size as i64;
-        let existing: Option<(CopyId, String)> = self
+        let existing: Option<(CopyId, LibraryPath)> = self
             .db
             .query_row("SELECT id, path FROM copy WHERE sha256 = ?1", [hash], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })
             .optional()?;
         if let Some((id, from)) = existing {
+            if from != *path && listed(&from) {
+                return Ok((id, CopyChange::Duplicate { of: from }));
+            }
             self.db.execute(
                 "UPDATE copy SET path = ?2, file_size = ?3, file_modified_ns = ?4 WHERE id = ?1",
                 params![id, path, size, stamp.modified_ns],
@@ -175,7 +189,7 @@ impl Store {
 
     /// PDF copies not yet extracted by this version of the extractor.
     pub fn copies_to_extract(&self, extractor: u32) -> Result<Vec<CopyFile>> {
-        self.copy_files(&format!("format = 'pdf' AND (extracted_at IS NULL OR extractor IS NOT {extractor})"))
+        self.copy_files("format = 'pdf' AND (extracted_at IS NULL OR extractor IS NOT ?1)", [extractor])
     }
 
     /// Extracted PDF copies whose work has not been found yet.
@@ -183,13 +197,14 @@ impl Store {
         self.copy_files(
             "format = 'pdf' AND extracted_at IS NOT NULL AND extract_error IS NULL \
              AND (identified_by IS NULL OR identified_by = 'unidentified')",
+            [],
         )
     }
 
-    fn copy_files(&self, condition: &str) -> Result<Vec<CopyFile>> {
+    fn copy_files(&self, condition: &str, params: impl rusqlite::Params) -> Result<Vec<CopyFile>> {
         let mut statement =
             self.db.prepare(&format!("SELECT id, path FROM copy WHERE {condition} ORDER BY path"))?;
-        let rows = statement.query_map([], |row| Ok(CopyFile { id: row.get(0)?, path: row.get(1)? }))?;
+        let rows = statement.query_map(params, |row| Ok(CopyFile { id: row.get(0)?, path: row.get(1)? }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -306,11 +321,17 @@ impl Store {
 
     pub fn stats(&self, citing_cap: u32) -> Result<Stats> {
         let count = |sql: &str| -> Result<u32> { Ok(self.db.query_row(sql, [], |row| row.get(0))?) };
-        let strings = |sql: &str| -> Result<Vec<(String, String)>> {
+        let paths = |sql: &str| -> Result<Vec<LibraryPath>> {
             let mut statement = self.db.prepare(sql)?;
-            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let rows = statement.query_map([], |row| row.get(0))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         };
+        let mut statement = self
+            .db
+            .prepare("SELECT path, extract_error FROM copy WHERE extract_error IS NOT NULL ORDER BY path")?;
+        let extract_failures = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
         let mut identified_by = Vec::new();
         for by in Identification::ALL {
             let found: u32 =
@@ -325,21 +346,14 @@ impl Store {
             extracted: count(
                 "SELECT COUNT(*) FROM copy WHERE extracted_at IS NOT NULL AND extract_error IS NULL",
             )?,
-            extract_failures: strings(
-                "SELECT path, extract_error FROM copy WHERE extract_error IS NOT NULL ORDER BY path",
-            )?,
+            extract_failures,
             pages: count("SELECT COUNT(*) FROM page")?,
             words: self.db.query_row("SELECT COALESCE(SUM(length(boxes)), 0) FROM page", [], |row| {
                 row.get::<_, i64>(0)
             })? as u64
                 / BOX_BYTES as u64,
             identified_by,
-            unidentified: strings(
-                "SELECT path, '' FROM copy WHERE identified_by = 'unidentified' ORDER BY path",
-            )?
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect(),
+            unidentified: paths("SELECT path FROM copy WHERE identified_by = 'unidentified' ORDER BY path")?,
             library_works: count("SELECT COUNT(DISTINCT work_id) FROM copy")?,
             works: count("SELECT COUNT(*) FROM work")?,
             people: count("SELECT COUNT(*) FROM person")?,

@@ -431,7 +431,42 @@ impl FromStr for ContentHash {
     }
 }
 
-text_codec!(Doi, ArxivId, Orcid, IssnL, ContentHash);
+// Library path
+
+/// A copy's file below the library root: UTF-8, `/`-separated and relative, with no
+/// empty, `.` or `..` parts, so joining it to the root cannot leave the library.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LibraryPath(String);
+
+impl LibraryPath {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for LibraryPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for LibraryPath {
+    type Err = InvalidId;
+
+    fn from_str(input: &str) -> Result<Self, InvalidId> {
+        if input.is_empty() {
+            return Err(invalid("library path", input, IdProblem::Empty));
+        }
+        let escapes = input.split('/').any(|part| matches!(part, "" | "." | ".."));
+        if escapes || input.contains(['\\', '\0']) {
+            return Err(invalid("library path", input, IdProblem::Malformed));
+        }
+        Ok(Self(input.to_owned()))
+    }
+}
+
+text_codec!(Doi, ArxivId, Orcid, IssnL, ContentHash, LibraryPath);
 
 #[cfg(test)]
 mod tests {
@@ -650,5 +685,16 @@ mod tests {
     fn should_describe_the_kind_and_input_when_parsing_fails() {
         let error = "10.1234".parse::<Doi>().unwrap_err();
         assert_eq!(error.to_string(), "\"10.1234\" is not a valid DOI: it does not have the expected shape");
+    }
+
+    #[test]
+    fn should_refuse_a_library_path_when_it_is_absolute_empty_or_climbs_out() {
+        assert_eq!(normal::<LibraryPath>("Fetched/a b.pdf"), "Fetched/a b.pdf");
+        assert_eq!(problem::<LibraryPath>(""), IdProblem::Empty);
+        for junk in
+            ["/etc/passwd", "../a.pdf", "a/../../b.pdf", "a//b.pdf", "./a.pdf", "a/", "a\\b.pdf", "a\0.pdf"]
+        {
+            assert_eq!(problem::<LibraryPath>(junk), IdProblem::Malformed, "{junk:?}");
+        }
     }
 }

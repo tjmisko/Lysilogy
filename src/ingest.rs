@@ -5,6 +5,7 @@
 //! are not extracted again, and identified copies are not looked up again. OpenAlex
 //! responses are cached, so retrying unidentified copies costs no requests.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,7 +16,7 @@ use tokio::task::JoinSet;
 use crate::extract::{EXTRACTOR_VERSION, ExtractError, extract};
 use crate::identify::{Evidence, Found, Identifiers, Mismatch, front_matter, title_key};
 use crate::library::{LibraryError, hash_file, scan};
-use crate::model::{ArxivId, Doi, Identification, PageNumber, Source, WorkId};
+use crate::model::{ArxivId, Doi, Identification, LibraryPath, PageNumber, Source, WorkId};
 use crate::openalex::{OpenAlex, OpenAlexError, Usage, Work};
 use crate::store::{
     self, CopyChange, CopyFile, NewCopy, NewPerson, NewTopic, NewVenue, NewWork, PageText, Store, WorkIds,
@@ -57,13 +58,16 @@ pub struct Report {
     pub files: usize,
     pub added: usize,
     pub moved: usize,
+    /// Files whose content is already in the library at another path.
+    pub duplicates: Vec<(LibraryPath, LibraryPath)>,
     /// Files skipped because their path is not UTF-8.
     pub unreadable_names: Vec<PathBuf>,
     pub extracted: usize,
-    pub extract_failures: Vec<(String, String)>,
-    pub identified: Vec<(String, Identification, String)>,
-    pub unidentified: Vec<(String, Option<Rejected>)>,
-    pub fetch_failures: Vec<(String, String)>,
+    pub extract_failures: Vec<(LibraryPath, String)>,
+    /// Each copy identified, how, and its work's title.
+    pub identified: Vec<(LibraryPath, Identification, String)>,
+    pub unidentified: Vec<(LibraryPath, Option<Rejected>)>,
+    pub fetch_failures: Vec<(LibraryPath, String)>,
     pub usage: Usage,
     pub phases: Vec<(&'static str, Duration)>,
 }
@@ -103,6 +107,7 @@ fn record_files(store: &mut Store, options: &Options, report: &mut Report) -> Re
     let (files, unreadable_names) = scan(&options.library)?;
     report.files = files.len();
     report.unreadable_names = unreadable_names;
+    let listed: HashSet<LibraryPath> = files.iter().map(|file| file.relative.clone()).collect();
     for file in files {
         if let Some((_, Some(stamp))) = store.copy_at(&file.relative)?
             && stamp == file.stamp
@@ -111,10 +116,11 @@ fn record_files(store: &mut Store, options: &Options, report: &mut Report) -> Re
         }
         let hash = hash_file(&file.path)?;
         let copy = NewCopy { hash, path: file.relative, format: file.format, stamp: file.stamp };
-        match store.record_copy(&copy)?.1 {
+        match store.record_copy(&copy, |path| listed.contains(path))?.1 {
             CopyChange::Added => report.added += 1,
             CopyChange::Moved { .. } => report.moved += 1,
             CopyChange::Restamped => {}
+            CopyChange::Duplicate { of } => report.duplicates.push((copy.path, of)),
         }
     }
     Ok(())
@@ -125,7 +131,7 @@ async fn extract_new(store: &mut Store, options: &Options, report: &mut Report) 
     let permits = Arc::new(Semaphore::new(jobs));
     let mut tasks: JoinSet<(CopyFile, Result<_, ExtractError>)> = JoinSet::new();
     for copy in store.copies_to_extract(EXTRACTOR_VERSION)? {
-        let path = options.library.join(&copy.path);
+        let path = options.library.join(copy.path.as_str());
         let permits = Arc::clone(&permits);
         tasks.spawn(async move {
             let _permit = permits.acquire_owned().await;
@@ -140,8 +146,9 @@ async fn extract_new(store: &mut Store, options: &Options, report: &mut Report) 
                 report.extracted += 1;
             }
             Err(error) => {
-                store.save_extraction_failure(copy.id, EXTRACTOR_VERSION, &error.to_string())?;
-                report.extract_failures.push((copy.path, error.to_string()));
+                let error = error.to_string();
+                store.save_extraction_failure(copy.id, EXTRACTOR_VERSION, &error)?;
+                report.extract_failures.push((copy.path, error));
             }
         }
     }
@@ -179,6 +186,7 @@ async fn identify_and_fetch(
                 let title = work.title.clone().unwrap_or_default();
                 eprintln!("[{done}/{total}] {by}: {} -> {title}", copy.path);
                 let Some(work_id) = write_paper(store, &work, &references, &citing)? else {
+                    store.set_identification(copy.id, Identification::Unidentified, None)?;
                     report.unidentified.push((copy.path, None));
                     continue;
                 };
@@ -291,6 +299,8 @@ fn write_paper(
         .topics
         .iter()
         .filter_map(|topic| {
+            // A topic without an ID could not be matched again, so it would be added twice.
+            topic.id?;
             let name = topic.display_name.clone()?;
             let field = topic.field.as_ref().and_then(|field| field.display_name.clone());
             let domain = topic.domain.as_ref().and_then(|domain| domain.display_name.clone());
@@ -382,6 +392,7 @@ fn write_work(store: &mut Store, work: &Work) -> store::Result<Option<WorkId>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openalex::CITING_CAP;
 
     fn work(json: serde_json::Value) -> Work {
         serde_json::from_value(json).unwrap()
@@ -428,6 +439,10 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(store.work(id).unwrap().title, "Two");
+        let bo = NewPerson { openalex: Some("A2".parse().unwrap()), ..NewPerson::default() };
+        let bo = store.upsert_person(&bo).unwrap();
+        let works: Vec<_> = store.author_works(bo).unwrap().into_iter().map(|work| work.title).collect();
+        assert_eq!(works, ["One", "Two"], "the author is kept without the ORCID");
     }
 
     #[test]
@@ -449,6 +464,17 @@ mod tests {
         assert_eq!(store.work_topics(id).unwrap().len(), 1);
         let untitled = work(serde_json::json!({"id": "W9", "display_name": "  "}));
         assert_eq!(write_paper(&mut store, &untitled, &[], &[]).unwrap(), None);
+    }
+
+    #[test]
+    fn should_skip_topics_without_an_id_when_writing_a_paper_twice() {
+        let mut store = Store::open_in_memory().unwrap();
+        let paper = work(serde_json::json!({"id": "W1", "display_name": "Paper", "topics": [
+            {"id": null, "display_name": "Nameless"}, {"id": "T1", "display_name": "Named"}]}));
+        write_paper(&mut store, &paper, &[], &[]).unwrap();
+        let id = write_paper(&mut store, &paper, &[], &[]).unwrap().unwrap();
+        assert_eq!(store.work_topics(id).unwrap().len(), 1);
+        assert_eq!(store.stats(CITING_CAP).unwrap().topics, 1);
     }
 
     #[test]

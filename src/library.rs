@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 
 use sha2::{Digest, Sha256};
 
-use crate::model::{ContentHash, CopyFormat};
+use crate::model::{ContentHash, CopyFormat, LibraryPath};
 use crate::store::FileStamp;
 
 /// A PDF or EPUB found in the library.
@@ -15,7 +15,7 @@ use crate::store::FileStamp;
 pub struct LibraryFile {
     pub path: PathBuf,
     /// The path below the library root, as the store records it.
-    pub relative: String,
+    pub relative: LibraryPath,
     pub format: CopyFormat,
     pub stamp: FileStamp,
 }
@@ -28,7 +28,8 @@ pub struct LibraryError {
 }
 
 /// Every PDF and EPUB below `root`, sorted by path. Hidden entries and symbolic links
-/// to folders are not followed. Files whose path is not UTF-8 are returned separately.
+/// to folders are not followed, and a file that vanishes during the scan or a broken
+/// symbolic link is skipped. Files whose path is not UTF-8 are returned separately.
 pub fn scan(root: &Path) -> Result<(Vec<LibraryFile>, Vec<PathBuf>), LibraryError> {
     let mut files = Vec::new();
     let mut unreadable_names = Vec::new();
@@ -48,16 +49,18 @@ pub fn scan(root: &Path) -> Result<(Vec<LibraryFile>, Vec<PathBuf>), LibraryErro
                 continue;
             }
             let Some(format) = format_of(&path) else { continue };
-            let Some(relative) = path.strip_prefix(root).ok().and_then(Path::to_str).map(str::to_owned)
-            else {
+            let relative =
+                path.strip_prefix(root).ok().and_then(Path::to_str).and_then(|name| name.parse().ok());
+            let Some(relative) = relative else {
                 unreadable_names.push(path);
                 continue;
             };
-            let metadata =
-                std::fs::metadata(&path).map_err(|source| LibraryError { path: path.clone(), source })?;
-            if !metadata.is_file() {
-                continue;
-            }
+            let metadata = match std::fs::metadata(&path) {
+                Ok(metadata) if metadata.is_file() => metadata,
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(source) => return Err(LibraryError { path, source }),
+            };
             let modified_ns = metadata
                 .modified()
                 .ok()
@@ -104,7 +107,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn should_find_pdfs_and_epubs_in_subfolders_when_scanning() {
+    fn should_find_pdfs_and_epubs_in_subfolders_and_skip_dangling_links_when_scanning() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::create_dir_all(root.join("Fetched/deeper")).unwrap();
@@ -115,6 +118,8 @@ mod tests {
             std::fs::write(root.join(name), name).unwrap();
         }
         std::fs::create_dir(root.join("folder.pdf")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("missing.pdf"), root.join("dangling.pdf")).unwrap();
         let (files, unreadable) = scan(root).unwrap();
         let found: Vec<_> = files.iter().map(|file| (file.relative.as_str(), file.format)).collect();
         assert_eq!(

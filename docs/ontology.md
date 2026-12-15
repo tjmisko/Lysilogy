@@ -29,6 +29,7 @@ validate and normalize, so the store only ever matches normal forms:
 | `Orcid` | `0000-0002-1825-0097` | the `orcid.org` URL, no hyphens; the check digit must agree |
 | `IssnL` | `0028-0836` | no hyphen, a lowercase `x`; the check digit must agree |
 | `ContentHash` | 64 lowercase hex digits | either case |
+| `LibraryPath` | `Fetched/paper.pdf`, below the library root | relative `/`-separated paths; refuses empty, `.` and `..` parts |
 
 Two identifiers that point at different works, people or venues are refused
 (`Error::IdConflict`, `PersonIdConflict`, `VenueIdConflict`) instead of merged. A match by
@@ -52,7 +53,9 @@ rather than a separate structure. A work cannot cite itself.
 `migrations/0002_ingest.sql` adds what ingest derives from a file. A copy records its
 file's size and modification time (an unchanged file is not hashed again), its PDF info
 dictionary, when and by which extractor version Poppler ran (or the error), and how its
-work was identified (`doi`, `arxiv`, `title_search` or `unidentified`).
+work was identified (`doi`, `arxiv`, `title_search` or `unidentified`). A file moved within the
+library keeps its copy. A file with the same content as another file still in the library
+is a duplicate: it is reported, and the copy keeps its first path.
 
 Each `page` row holds the page's words in Poppler's reading order: words separated by a
 space, lines by a newline, blocks by a blank line. No word holds whitespace, so the nth

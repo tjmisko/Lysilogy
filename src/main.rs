@@ -63,6 +63,9 @@ fn print_report(report: &Report) {
         "files: {} found, {} new, {} moved; {} extracted",
         report.files, report.added, report.moved, report.extracted
     );
+    for (path, of) in &report.duplicates {
+        println!("  duplicate, same content as {of}: {path}");
+    }
     for path in &report.unreadable_names {
         println!("  skipped, name is not UTF-8: {}", path.display());
     }

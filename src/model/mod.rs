@@ -40,9 +40,9 @@ mod unit;
 mod vocabulary;
 
 pub use identifier::{
-    ArxivId, ContentHash, Doi, IdProblem, InvalidId, IssnL, OpenAlexAuthor, OpenAlexAuthorId, OpenAlexEntity,
-    OpenAlexId, OpenAlexSource, OpenAlexSourceId, OpenAlexTopic, OpenAlexTopicId, OpenAlexWork,
-    OpenAlexWorkId, Orcid,
+    ArxivId, ContentHash, Doi, IdProblem, InvalidId, IssnL, LibraryPath, OpenAlexAuthor, OpenAlexAuthorId,
+    OpenAlexEntity, OpenAlexId, OpenAlexSource, OpenAlexSourceId, OpenAlexTopic, OpenAlexTopicId,
+    OpenAlexWork, OpenAlexWorkId, Orcid,
 };
 pub use row::{
     AssertionId, CitesId, CopyId, ModelRunId, PassageId, PersonId, SectionId, TopicId, VenueId, WorkId,
