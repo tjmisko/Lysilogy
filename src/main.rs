@@ -1,9 +1,11 @@
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use lysilogy::Store;
+use lysilogy::api::{self, Config, Db};
 use lysilogy::identify::Mismatch;
 use lysilogy::ingest::{self, Options, Report};
 use lysilogy::openalex::CITING_CAP;
@@ -30,7 +32,26 @@ enum Command {
         #[arg(long, default_value = ".lysilogy")]
         data: PathBuf,
     },
+    /// Serve the HTTP API and the built frontend.
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:7319")]
+        bind: SocketAddr,
+        #[arg(long, default_value = "local-articles")]
+        library: PathBuf,
+        #[arg(long, default_value = ".lysilogy")]
+        data: PathBuf,
+        #[arg(long, default_value = "Notes")]
+        notes: PathBuf,
+        #[arg(long, default_value = ".vimrc")]
+        vimrc: PathBuf,
+        /// The built frontend; the API is served alone when it is missing.
+        #[arg(long, default_value = "web/dist")]
+        web: PathBuf,
+    },
 }
+
+/// Read-only connections beside the writer.
+const READERS: usize = 4;
 
 fn open_store(data: &std::path::Path) -> Result<Store, Box<dyn std::error::Error>> {
     std::fs::create_dir_all(data)?;
@@ -54,6 +75,16 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             print_stats(&store.stats(CITING_CAP)?);
         }
         Command::Stats { data } => print_stats(&open_store(&data)?.stats(CITING_CAP)?),
+        Command::Serve { bind, library, data, notes, vimrc, web } => {
+            std::fs::create_dir_all(&data)?;
+            let db = Db::open(&data.join("graph.db"), READERS)?;
+            let web = web.join("index.html").is_file().then_some(web);
+            if web.is_none() {
+                eprintln!("no built frontend found; serving the API only (run `npm run build` in web/)");
+            }
+            let router = api::router(db, Config { library, notes, vimrc, web });
+            api::serve(bind, router).await?;
+        }
     }
     Ok(())
 }

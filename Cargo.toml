@@ -6,15 +6,18 @@ rust-version = "1.98"
 description = "A keyboard-first atlas and reader for research literatures"
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "macros", "query", "tokio"] }
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.5", features = ["derive"] }
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+rustix = { version = "1.1.6", features = ["fs"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.10"
 thiserror = "2.0.21"
-tokio = { version = "1.53", features = ["fs", "macros", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.53", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
 unicode-normalization = "0.1.25"
 
 [lints.rust]
@@ -32,4 +35,6 @@ cast_possible_wrap = "allow"
 cast_sign_loss = "allow"
 
 [dev-dependencies]
+http-body-util = "0.1.5"
 tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }
