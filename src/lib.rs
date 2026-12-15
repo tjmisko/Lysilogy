@@ -1,6 +1,7 @@
 //! Lysilogy: a graph of research literature over a local library, and the server that
 //! reads it.
 
+pub mod extract;
 pub mod model;
 pub mod store;
 
