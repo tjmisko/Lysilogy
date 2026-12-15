@@ -169,7 +169,9 @@ fn should_keep_every_row_pointing_at_works_when_the_work_table_is_rebuilt() {
     let db = rusqlite::Connection::open(&path).unwrap();
     db.pragma_update(None, "foreign_keys", true).unwrap();
     let count = |sql: &str| db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
-    assert_eq!(count("PRAGMA user_version"), 8);
+    assert_eq!(count("PRAGMA user_version"), 9);
+    assert_eq!(count("SELECT count(*) FROM work_search"), 2, "the migration indexes existing works");
+    assert_eq!(count("SELECT rowid FROM work_search WHERE work_search MATCH 'a ann venue'"), 1);
     assert_eq!(count("SELECT count(*) FROM work WHERE kind = 'article' AND venue_id = 1 AND year = 2020"), 1);
     assert_eq!(count("SELECT count(*) FROM copy WHERE work_id = 1"), 1);
     assert_eq!(count("SELECT count(*) FROM authorship"), 1);

@@ -56,6 +56,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0006_batches.sql"),
     include_str!("../../migrations/0007_work_kinds.sql"),
     include_str!("../../migrations/0008_meta.sql"),
+    include_str!("../../migrations/0009_work_search.sql"),
 ];
 
 /// The `meta` key holding the OpenAlex mapping version.

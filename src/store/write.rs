@@ -210,6 +210,13 @@ impl Store {
                 params![work, position as i64, person],
             )?;
         }
+        // Triggers keep `work_search` current for every other change (migration 0009).
+        tx.execute("DELETE FROM work_search WHERE rowid = ?1", [work])?;
+        tx.execute(
+            "INSERT INTO work_search (rowid, title, authors, venue) \
+             SELECT id, title, authors, venue FROM work_search_text WHERE id = ?1",
+            [work],
+        )?;
         tx.commit()?;
         Ok(())
     }

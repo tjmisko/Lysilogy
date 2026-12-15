@@ -219,14 +219,21 @@ pub struct Neighbourhood {
 /// A search query: whitespace-separated terms, each of which must match.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Search {
+    /// One `LIKE` pattern per term, for scans of event payloads and file paths.
     patterns: Vec<String>,
+    /// The `work_search` query: each term as a quoted prefix, all required. `None` when
+    /// no term holds a letter or digit.
+    full_text: Option<String>,
 }
 
 impl Search {
-    /// Splits `query` into at most `MAX_TERMS` terms. `%`, `_` and `\` match themselves.
+    /// Splits `query` into at most `MAX_TERMS` terms. In patterns `%`, `_` and `\` match
+    /// themselves; in the full-text query every term is a quoted string, so no input is
+    /// read as FTS5 syntax.
     #[must_use]
     pub fn new(query: &str) -> Self {
-        let escape = |term: &str| {
+        let terms: Vec<&str> = query.split_whitespace().take(MAX_TERMS).collect();
+        let pattern = |term: &&str| {
             let mut pattern = String::from("%");
             for c in term.chars() {
                 if matches!(c, '%' | '_' | '\\') {
@@ -237,7 +244,26 @@ impl Search {
             pattern.push('%');
             pattern
         };
-        Self { patterns: query.split_whitespace().take(MAX_TERMS).map(escape).collect() }
+        // A term the tokenizer turns into no tokens matches nothing on its own and is
+        // ignored beside others, so only a query with no word at all needs catching.
+        let has_word = terms.iter().any(|term| term.chars().any(char::is_alphanumeric));
+        let full_text = has_word.then(|| {
+            let mut quoted = String::new();
+            for term in &terms {
+                quoted.push_str(if quoted.is_empty() { "\"" } else { " \"" });
+                for c in term.chars() {
+                    // FTS5 reads its query only up to a NUL.
+                    match c {
+                        '"' => quoted.push_str("\"\""),
+                        '\0' => quoted.push(' '),
+                        c => quoted.push(c),
+                    }
+                }
+                quoted.push_str("\"*");
+            }
+            quoted
+        });
+        Self { patterns: terms.iter().map(pattern).collect(), full_text }
     }
 
     pub(super) fn patterns(&self) -> &[String] {
@@ -254,14 +280,6 @@ impl Search {
             (1..=self.patterns.len()).map(|index| format!("({})", condition(&format!("?{index}")))).collect();
         parts.join(" AND ")
     }
-}
-
-/// A term matches a work's title or an author's name.
-fn work_matches(work: &str, param: &str) -> String {
-    format!(
-        "{work}.title LIKE {param} ESCAPE '\\' OR EXISTS (SELECT 1 FROM authorship a JOIN person p \
-         ON p.id = a.person_id WHERE a.work_id = {work}.id AND p.name LIKE {param} ESCAPE '\\')"
-    )
 }
 
 const COPY_COLUMNS: &str = "id, work_id, path, format, version, pages, identified_by, extract_error";
@@ -359,50 +377,55 @@ fn count(db: &Connection, sql: &str, params: impl rusqlite::Params) -> Result<u3
     Ok(db.prepare_cached(sql)?.query_row(params, |row| row.get(0))?)
 }
 
-/// The patterns, then the limit and offset, as positional parameters.
-fn search_params(search: &Search, paging: Paging) -> impl Iterator<Item = rusqlite::types::Value> + '_ {
-    search
-        .patterns
-        .iter()
-        .map(|pattern| rusqlite::types::Value::Text(pattern.clone()))
-        .chain([i64::from(paging.limit), i64::from(paging.offset)].map(rusqlite::types::Value::Integer))
+/// The limit and offset as positional parameters.
+fn paging_params(paging: Paging) -> [rusqlite::types::Value; 2] {
+    [i64::from(paging.limit), i64::from(paging.offset)].map(rusqlite::types::Value::Integer)
 }
+
+/// `work_search` columns in `bm25` weights: a title match counts most, a venue match least.
+const RANK: &str = "bm25(work_search, 10.0, 4.0, 1.0)";
 
 impl Store {
     /// The library: each work with a file in it, and each file whose work is unknown,
-    /// ordered by title (by path for a file without a work). Search terms match the
-    /// title, an author's name or a file's path.
+    /// ordered by title (by path for a file without a work). A work matches when every
+    /// search term prefixes a word of its title, authors or venue; a file without a work
+    /// when every term is part of its path.
     pub fn library(&self, search: &Search, paging: Paging) -> Result<Paged<LibraryEntry>> {
-        let condition = search.sql(|param| {
-            format!(
-                "entry.title LIKE {param} ESCAPE '\\' \
-                 OR EXISTS (SELECT 1 FROM authorship a JOIN person p ON p.id = a.person_id \
-                     WHERE a.work_id = entry.work_id AND p.name LIKE {param} ESCAPE '\\') \
-                 OR EXISTS (SELECT 1 FROM copy c WHERE (c.work_id = entry.work_id OR c.id = entry.copy_id) \
-                     AND c.path LIKE {param} ESCAPE '\\')"
-            )
-        });
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        let (works, files) = match &search.full_text {
+            None => ("TRUE".to_owned(), "TRUE".to_owned()),
+            Some(query) => {
+                values.push(query.clone().into());
+                values.extend(search.patterns.iter().cloned().map(rusqlite::types::Value::Text));
+                let files: Vec<String> = (2..=search.patterns.len() + 1)
+                    .map(|index| format!("c.path LIKE ?{index} ESCAPE '\\'"))
+                    .collect();
+                (
+                    "w.id IN (SELECT rowid FROM work_search WHERE work_search MATCH ?1)".to_owned(),
+                    files.join(" AND "),
+                )
+            }
+        };
         let entries = format!(
             "WITH entry(work_id, copy_id, title) AS ( \
                  SELECT w.id, NULL, w.title FROM work w \
-                 WHERE w.id IN (SELECT work_id FROM copy WHERE work_id IS NOT NULL) \
-                 UNION ALL SELECT NULL, c.id, c.path FROM copy c WHERE c.work_id IS NULL) \
-             SELECT work_id, copy_id, title, COUNT(*) OVER () FROM entry WHERE {condition} \
+                 WHERE w.id IN (SELECT work_id FROM copy WHERE work_id IS NOT NULL) AND {works} \
+                 UNION ALL SELECT NULL, c.id, c.path FROM copy c WHERE c.work_id IS NULL AND {files}) \
+             SELECT work_id, copy_id, title, COUNT(*) OVER () FROM entry \
              ORDER BY title COLLATE NOCASE, work_id, copy_id"
         );
-        let terms = search.patterns.len();
-        let sql = format!("{entries} LIMIT ?{} OFFSET ?{}", terms + 1, terms + 2);
-        let rows: Vec<(Option<WorkId>, Option<CopyId>, String, u32)> =
-            collect(&self.db, &sql, params_from_iter(search_params(search, paging)), |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?;
+        let next = values.len();
+        let sql = format!("{entries} LIMIT ?{} OFFSET ?{}", next + 1, next + 2);
+        let rows: Vec<(Option<WorkId>, Option<CopyId>, String, u32)> = collect(
+            &self.db,
+            &sql,
+            params_from_iter(values.iter().cloned().chain(paging_params(paging))),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
         let total = match rows.first() {
             Some(row) => row.3,
             None if paging.offset == 0 => 0,
-            None => {
-                let sql = format!("SELECT COUNT(*) FROM ({entries})");
-                count(&self.db, &sql, params_from_iter(search.patterns.iter()))?
-            }
+            None => count(&self.db, &format!("SELECT COUNT(*) FROM ({entries})"), params_from_iter(&values))?,
         };
         let mut items = Vec::with_capacity(rows.len());
         for (work, copy, title, _) in rows {
@@ -424,30 +447,42 @@ impl Store {
         Ok(Paged { total, offset: paging.offset, items })
     }
 
-    /// Works anywhere in the graph whose title or an author's name matches every term,
-    /// library works first, then the most cited.
+    /// Works anywhere in the graph where every search term prefixes a word of the title,
+    /// an author's name or the venue's name: library works first, then the best matches
+    /// (title above authors above venue), then the most cited. With no search, every work.
     pub fn search_works(&self, search: &Search, paging: Paging) -> Result<Paged<WorkCard>> {
-        let condition = search.sql(|param| work_matches("w", param));
-        let terms = search.patterns.len();
-        let sql = format!(
-            "SELECT w.id, COUNT(*) OVER () FROM work w WHERE {condition} \
-             ORDER BY EXISTS (SELECT 1 FROM copy c WHERE c.work_id = w.id) DESC, \
-             w.cited_by_count IS NULL, w.cited_by_count DESC, w.id LIMIT ?{} OFFSET ?{}",
-            terms + 1,
-            terms + 2
-        );
-        let rows: Vec<(WorkId, u32)> =
-            collect(&self.db, &sql, params_from_iter(search_params(search, paging)), |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
+        let library_first = "EXISTS (SELECT 1 FROM copy c WHERE c.work_id = w.id) DESC";
+        let most_cited = "w.cited_by_count IS NULL, w.cited_by_count DESC, w.id";
+        let (sql, values, count_sql) = match &search.full_text {
+            None => (
+                format!(
+                    "SELECT w.id, COUNT(*) OVER () FROM work w \
+                     ORDER BY {library_first}, {most_cited} LIMIT ?1 OFFSET ?2"
+                ),
+                Vec::new(),
+                "SELECT COUNT(*) FROM work",
+            ),
+            Some(query) => (
+                format!(
+                    "WITH hit(id, rank) AS MATERIALIZED ( \
+                         SELECT rowid, {RANK} FROM work_search WHERE work_search MATCH ?1) \
+                     SELECT w.id, COUNT(*) OVER () FROM hit JOIN work w ON w.id = hit.id \
+                     ORDER BY {library_first}, hit.rank, {most_cited} LIMIT ?2 OFFSET ?3"
+                ),
+                vec![rusqlite::types::Value::Text(query.clone())],
+                "SELECT COUNT(*) FROM work_search WHERE work_search MATCH ?1",
+            ),
+        };
+        let rows: Vec<(WorkId, u32)> = collect(
+            &self.db,
+            &sql,
+            params_from_iter(values.iter().cloned().chain(paging_params(paging))),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
         let total = match rows.first() {
             Some(row) => row.1,
             None if paging.offset == 0 => 0,
-            None => count(
-                &self.db,
-                &format!("SELECT COUNT(*) FROM work w WHERE {condition}"),
-                params_from_iter(search.patterns.iter()),
-            )?,
+            None => count(&self.db, count_sql, params_from_iter(&values))?,
         };
         let works: Vec<WorkId> = rows.into_iter().map(|row| row.0).collect();
         Ok(Paged { total, offset: paging.offset, items: work_cards(&self.db, &works)? })
@@ -694,6 +729,191 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Source;
+    use crate::store::{NewPerson, NewVenue, NewWork, WorkField};
+
+    const ALL: Paging = Paging { offset: 0, limit: 50 };
+
+    fn titles(store: &Store, query: &str) -> Vec<String> {
+        let found = store.search_works(&Search::new(query), ALL).unwrap();
+        assert_eq!(found.total as usize, found.items.len());
+        found.items.into_iter().map(|card| card.title).collect()
+    }
+
+    fn work(store: &mut Store, title: &str, venue: Option<VenueId>, cited_by_count: u32) -> WorkId {
+        let new = NewWork {
+            title: title.into(),
+            venue,
+            cited_by_count: Some(cited_by_count),
+            ..NewWork::default()
+        };
+        store.upsert_work(&new, Source::OpenAlex).unwrap()
+    }
+
+    fn person(store: &mut Store, name: &str) -> PersonId {
+        store.upsert_person(&NewPerson { name: name.into(), ..NewPerson::default() }).unwrap()
+    }
+
+    fn venue(store: &mut Store, name: &str) -> VenueId {
+        store.upsert_venue(&NewVenue { name: name.into(), ..NewVenue::default() }).unwrap()
+    }
+
+    #[test]
+    fn should_quote_each_term_as_a_prefix_when_building_the_full_text_query() {
+        let search = Search::new(r#" say "hi" NEAR(a b) -x c*: AND "#);
+        assert_eq!(
+            search.full_text.as_deref(),
+            Some(r#""say"* """hi"""* "NEAR(a"* "b)"* "-x"* "c*:"* "AND"*"#)
+        );
+        assert_eq!(Search::new("Gröbner").full_text.as_deref(), Some(r#""Gröbner"*"#));
+    }
+
+    #[test]
+    fn should_leave_out_the_full_text_query_when_no_term_has_a_letter_or_digit() {
+        for query in ["", "  \t ", "-", r#"" * ( ) : ^ ""#, "%_\\", "—…"] {
+            assert_eq!(Search::new(query).full_text, None, "{query:?}");
+        }
+        assert!(Search::new("- x").full_text.is_some());
+    }
+
+    #[test]
+    fn should_answer_without_error_when_the_query_holds_fts_syntax() {
+        let mut store = Store::open_in_memory().unwrap();
+        work(&mut store, "Attention Is All You Need", None, 1);
+        let queries = [
+            r#"""#,
+            r#""""#,
+            r#"a""#,
+            "*",
+            "a*",
+            "**a",
+            "-a",
+            "a -b",
+            "a:b",
+            "title:a",
+            "(a",
+            "a)",
+            "()",
+            "NEAR(a b)",
+            "NEAR",
+            "AND",
+            "OR a",
+            "NOT",
+            "a OR",
+            "^a",
+            "+a",
+            "{a b}",
+            "[a]",
+            "a\0b",
+            "\u{0}",
+            "\u{301}",
+            "\u{10FFFF}",
+            "日本語",
+            "عربي",
+            "🦀 attention",
+            "a'b",
+            "a;b--",
+            "%a_",
+            "\\",
+        ];
+        for query in queries {
+            store.search_works(&Search::new(query), ALL).unwrap();
+            store.library(&Search::new(query), ALL).unwrap();
+        }
+        assert_eq!(titles(&store, r#"atten* "all" -you ( ^ need:"#), ["Attention Is All You Need"]);
+    }
+
+    #[test]
+    fn should_match_word_prefixes_of_title_authors_and_venue_when_searching() {
+        let mut store = Store::open_in_memory().unwrap();
+        let journal = venue(&mut store, "Journal of Machine Learning Research");
+        let attention = work(&mut store, "Attention Is All You Need", Some(journal), 1);
+        let ada = person(&mut store, "Ada Lövelace");
+        store.set_authors(attention, &[ada]).unwrap();
+        let expected = ["Attention Is All You Need"];
+        for query in ["att", "ATTENTION need", "lov", "lovelace", "LÖVE", "ada journ", "mach"] {
+            assert_eq!(titles(&store, query), expected, "{query:?}");
+        }
+        for query in ["tention", "attention bob", "a b c d e f g h nothing"] {
+            assert!(titles(&store, query).is_empty(), "{query:?}");
+        }
+    }
+
+    #[test]
+    fn should_rank_library_then_title_then_authors_then_venue_then_citations_when_searching() {
+        let mut store = Store::open_in_memory().unwrap();
+        let graph = venue(&mut store, "Graph Letters");
+        work(&mut store, "On venues", Some(graph), 900);
+        let by_author = work(&mut store, "On authors", None, 800);
+        let graph_person = person(&mut store, "Graph Person");
+        store.set_authors(by_author, &[graph_person]).unwrap();
+        work(&mut store, "Graph cited less", None, 10);
+        work(&mut store, "Graph cited more", None, 20);
+        let in_library = work(&mut store, "On the library", None, 0);
+        let ann = person(&mut store, "Ann Graphson");
+        store.set_authors(in_library, &[ann]).unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO copy (work_id, sha256, path, format, added_at) VALUES (?1, 'h', 'a.pdf', 'pdf', 'now')",
+                [in_library],
+            )
+            .unwrap();
+        assert_eq!(
+            titles(&store, "graph"),
+            ["On the library", "Graph cited more", "Graph cited less", "On authors", "On venues"]
+        );
+    }
+
+    #[test]
+    fn should_follow_every_kind_of_change_when_works_authors_people_and_venues_change() {
+        let mut store = Store::open_in_memory().unwrap();
+        let first = venue(&mut store, "Firstvenue");
+        let second = venue(&mut store, "Secondvenue");
+        let paper = work(&mut store, "Original title", Some(first), 1);
+        let ada = person(&mut store, "Ada Alpha");
+        let bob = person(&mut store, "Bob Beta");
+        let found = |store: &Store, query: &str| titles(store, query).len();
+        assert_eq!(found(&store, "original firstvenue"), 1, "an inserted work");
+
+        store
+            .assert_work_field(paper, &WorkField::Title("Renamed title".into()), Source::User.into())
+            .unwrap();
+        assert_eq!((found(&store, "original"), found(&store, "renamed")), (0, 1), "a title change");
+
+        store.assert_work_field(paper, &WorkField::Venue(second), Source::User.into()).unwrap();
+        assert_eq!((found(&store, "firstvenue"), found(&store, "secondvenue")), (0, 1), "a venue change");
+
+        store.set_authors(paper, &[ada, bob]).unwrap();
+        assert_eq!(found(&store, "alpha beta renamed"), 1, "authors added");
+        store.set_authors(paper, &[bob]).unwrap();
+        assert_eq!((found(&store, "alpha"), found(&store, "beta")), (0, 1), "an author removed");
+        store.set_authors(paper, &[ada]).unwrap();
+        assert_eq!((found(&store, "alpha"), found(&store, "beta")), (1, 0), "an author replaced");
+        store.set_authors(paper, &[]).unwrap();
+        assert_eq!((found(&store, "alpha"), found(&store, "renamed")), (0, 1), "every author removed");
+        store.set_authors(paper, &[ada]).unwrap();
+
+        store.db.execute("UPDATE person SET name = 'Ada Gamma' WHERE id = ?1", [ada]).unwrap();
+        assert_eq!((found(&store, "alpha"), found(&store, "gamma")), (0, 1), "a person renamed");
+
+        store.db.execute("UPDATE venue SET name = 'Thirdvenue' WHERE id = ?1", [second]).unwrap();
+        assert_eq!((found(&store, "secondvenue"), found(&store, "thirdvenue")), (0, 1), "a venue renamed");
+
+        store.db.execute("DELETE FROM work WHERE id = ?1", [paper]).unwrap();
+        assert_eq!(found(&store, "renamed"), 0, "a deleted work");
+        let rows: i64 = store.db.query_row("SELECT COUNT(*) FROM work_search", [], |row| row.get(0)).unwrap();
+        assert_eq!(rows, 0, "no row is left behind");
+    }
+
+    #[test]
+    fn should_list_every_work_when_the_query_is_only_punctuation() {
+        let mut store = Store::open_in_memory().unwrap();
+        work(&mut store, "One", None, 1);
+        work(&mut store, "Two", None, 2);
+        assert_eq!(titles(&store, r#" -- "" * "#), ["Two", "One"]);
+        assert_eq!(store.library(&Search::new("--"), ALL).unwrap().total, 0);
+    }
 
     #[test]
     fn should_escape_like_wildcards_when_building_search_patterns() {

@@ -254,12 +254,19 @@ async fn should_return_the_asked_window_and_whole_total_when_paging() {
 }
 
 #[tokio::test]
-async fn should_treat_like_wildcards_literally_when_searching_works() {
+async fn should_list_every_work_when_a_works_query_has_no_letter_or_digit() {
     let f = fixture();
-    let hits = get(&f.app, "/api/works?q=_").await.json();
+    let hits = get(&f.app, "/api/works?q=pure_").await.json();
     assert_eq!(hits["total"], 1);
     assert_eq!(hits["items"][0]["title"], "100% Pure_Title");
-    assert_eq!(get(&f.app, "/api/works?q=%25").await.json()["total"], 1);
+    assert_eq!(
+        get(&f.app, "/api/works?q=journ%20babb").await.json()["total"],
+        2,
+        "venue and author prefixes"
+    );
+    for q in ["_", "%25", "%22%20*%20-", "%28%29"] {
+        assert_eq!(get(&f.app, &format!("/api/works?q={q}")).await.json()["total"], 4, "{q}");
+    }
     let all = get(&f.app, "/api/works").await.json();
     assert_eq!(all["total"], 4);
     assert_eq!(all["items"][0]["id"], f.attention.0, "library works come first");
