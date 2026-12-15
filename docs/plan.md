@@ -14,7 +14,7 @@ Status: 2026-12-15. This repository replaces the first version (now archived as
 | P4 switch the frontend | Done, including the model fields since P3 part 2 |
 | P5 graph views and lists | Done; a graph view without an open paper is not built |
 
-Checked end to end twice, the second time after P5 (below). Production Rust is 9,529 lines
+Checked end to end twice, the second time after P5 (below). Production Rust is about 9,790 lines
 of the 12,000 budget (non-blank, non-comment lines in `src/` before the first
 `#[cfg(test)]`).
 
@@ -285,9 +285,9 @@ Done by following only the README from a fresh clone, with a new data directory
   (`XDG_CONFIG_HOME` and `HOME` only locate the file and expand `~`). Key files are read
   only when needed, into a type whose `Debug` and `Display` hide the key. The OpenAlex
   API key, when configured, is sent with each request.
-- Work kind: OpenAlex types the vocabulary lacks (`conference-paper`, `book-review`,
-  `software`, ...) were dropped, leaving 5,592 of 16,471 works with no kind; they now
-  read as `other`. Works already in the store keep no kind until ingest refreshes them.
+- Work kind: OpenAlex types the vocabulary lacked (`conference-paper`, `book-review`,
+  `software`, ...) were dropped, leaving 5,592 of 16,471 works with no kind. Fixed by the
+  OpenAlex refresh below.
 - The citation neighbourhood walks breadth first and the store caps it at 3 hops and
   2,000 works whatever the caller asks.
 
@@ -422,6 +422,33 @@ every route and the UI against the real store on 127.0.0.1:7320. Screenshots are
 - **Search latency:** `/api/works?q=` took 30–400 ms, but 4–28 s while other builds held
   the machine at a load average of 24–60. It is a LIKE scan over titles and author names.
 
+## OpenAlex refresh (2026-12-15)
+
+OpenAlex values are derived data and the cached responses their source, so a change to how
+records map onto the graph now reaches works already in it.
+
+- **Vocabulary:** `WorkKind` is OpenAlex's full work-type list (help.openalex.org/data/work-types:
+  25 types, adding `book-review`, `conference-abstract`, `conference-paper`, `data-paper`,
+  `software`, `software-paper` and `study-registration`), keeping `grant` and `libguides`,
+  which OpenAlex dropped; a later type reads as `other`. `VenueKind` already had all seven
+  source types. Migration 0007 rebuilds `work` for the CHECK; migrations now run with foreign
+  keys off and a `foreign_key_check` before each commit.
+- **Replay:** `ingest::replay` reads every cached response (single works and work lists, not
+  autocomplete), keeps each work's newest record, and writes the works the graph holds through
+  `write_work`. Writers skip unchanged rows, so a second replay writes none. `lysilogy refresh`
+  runs it; `--fetch` first refetches library works' records (not yet run against OpenAlex).
+- **Automatic:** migration 0008 adds `meta`; ingest replays when its `openalex_mapping` differs
+  from `OPENALEX_MAPPING` (now 2) and records the new one.
+- **On the real store** (backed up first to `~/.cache/lysilogy-rebuild/graph-before-0007-2026-12-15.db`):
+  works with no kind went from 5,592 to 0. After: article 5,888, conference-paper 5,555,
+  preprint 3,237, book-chapter 512, book 435, review 407, dissertation 189, report 138,
+  reference-entry 21, editorial 20, book-review 20, conference-abstract 13, other 12,
+  peer-review 10, paratext 4, letter 3, software-paper 2, software 2, erratum 2, dataset 1.
+  The replay ran inside `ingest` (the stored version was missing): 519 files (67 without
+  works), 21,980 records, 16,471 works written, 7 cache-only works left out, 11,200 rows
+  written, 4.2 s wall for the whole ingest with 0 OpenAlex requests. A second replay
+  (`lysilogy refresh`) wrote 0 rows in 3.1 s.
+
 ## What remains
 
 **P3: model fields.** Parts 1 and 2 are done. To do:
@@ -444,8 +471,9 @@ them); and list generation, which stays out of v1.
 **Carried over from the stage reviews:**
 - Ingest: copies whose files are gone are never pruned (needs a `missing` state); a
   duplicate file is hashed on every run; one paper's write is not one transaction; no
-  re-identification when matching rules change and no refresh of works already in the
-  graph; Semantic Scholar contexts are not ingested; authors with neither an OpenAlex ID
+  re-identification when matching rules change; a replay refreshes works but not citation
+  edges, and a work only in a list response keeps the summary's missing abstract and
+  topics; Semantic Scholar contexts are not ingested; authors with neither an OpenAlex ID
   nor an ORCID are skipped.
 - Server: search uses LIKE scans (30–400 ms, seconds under heavy machine load; full-text
   search would fix it); multi-range requests get the whole file; a highlight cannot cross a
@@ -453,8 +481,6 @@ them); and list generation, which stays out of v1.
   `/pages` and `/text` of an unextracted copy answer 200 and empty rather than
   `not_extracted`; a highlight whose end comes before its start is refused as
   `passage_outside_page`.
-- Data: 5,592 works in the real store still have no kind; ingest does not refresh works
-  already in the graph.
 - Frontend: no browser tests in the repository for the reader's Vim modes or the notes
   editor; history loads more only when `j` passes the last row; ID types are not branded;
   the bundle is 1.5 MB with no code splitting; the key map and the Overview still offer the
