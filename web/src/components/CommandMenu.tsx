@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { ARGUMENT_COMMANDS } from "../lib/listRoute";
+
 type CommandMenuProps = {
   onClose: () => void;
   onExecute: (command: string) => void;
@@ -20,6 +22,11 @@ const COMMANDS = [
   ["ink", "Toggle dark ink / original colours"],
   ["help", "Open the complete key map"],
   ["history", "Open the reading history"],
+  ["lists", "Open the reading lists"],
+  ["list", "Open a list by name: list <name>"],
+  ["list-new", "Create a list: list-new <name>"],
+  ["delete-list", "Delete a list: delete-list <name>"],
+  ["order", "Reorder the open list: order topological | year"],
   ["read", "Mark the current paper read"],
   ["reading", "Mark the current paper reading"],
   ["unread", "Mark the current paper unread"],
@@ -44,6 +51,11 @@ export function CommandMenu({ onClose, onExecute }: CommandMenuProps) {
 
   const execute = (): void => {
     const typed = query.trim();
+    // A command with an argument runs as typed.
+    if (/^\S+\s+\S/u.test(typed) && ARGUMENT_COMMANDS.includes(typed.split(/\s+/u)[0]?.toLowerCase() ?? "")) {
+      onExecute(typed);
+      return;
+    }
     const exact = COMMANDS.find(([command]) => command === typed)?.[0];
     onExecute(exact ?? matches[activeIndex]?.[0] ?? typed);
   };

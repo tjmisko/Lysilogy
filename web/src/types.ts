@@ -332,3 +332,51 @@ export type VenueDetail = {
 export type Tag = { id: TagId; name: string; color: string; work_count: number; created_at: string; updated_at: string };
 export type MarkState = { mark: WorkMark; note: string | null; updated_at: string };
 
+// ---- Reading lists (`/api/lists`) ---------------------------------------------------------
+
+export type ListId = number;
+export type ListNodeId = number;
+export type ListNodeKind = "work" | "topic" | "claim";
+export type ListEdgeKind = "prerequisite" | "covers" | "subtopic";
+export type StatusCounts = { unread: number; reading: number; read: number };
+
+export type ListSummary = {
+  id: ListId;
+  name: string;
+  description: string | null;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+  node_count: number;
+  /** A work with no status counts as unread. */
+  status_counts: StatusCounts;
+};
+
+export type ListNode = {
+  id: ListNodeId;
+  kind: ListNodeKind;
+  work: WorkCard | null;
+  label: string | null;
+  note: string | null;
+  /** Position in the list, from 0. */
+  ordinal: number;
+  added_at: string | null;
+  reading_state: ReadingState | null;
+};
+
+export type ListEdge = { from: ListNodeId; to: ListNodeId; kind: ListEdgeKind };
+
+export type ListDetail = {
+  list: ListSummary;
+  /** In list order. */
+  nodes: ListNode[];
+  edges: ListEdge[];
+  /** `[citing, cited]` pairs among the list's works. */
+  citations: [WorkId, WorkId][];
+};
+
+export type NewListNode =
+  | { kind: "work"; work: WorkId; note?: string }
+  | { kind: "topic" | "claim"; label: string; note?: string };
+
+export type ListOrder = { nodes: ListNodeId[] } | { strategy: "year" | "topological" };

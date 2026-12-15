@@ -29,6 +29,7 @@ const GLOBAL: KeyContext = {
   help: false,
   bindings: [
     { keys: ["g r"], action: "Reading history" },
+    { keys: ["g l"], action: "Reading lists" },
   ],
 };
 
@@ -77,6 +78,37 @@ const GRAPH: KeyContext = {
   ],
 };
 
+const LISTS: KeyContext = {
+  id: "lists",
+  title: "Reading lists",
+  help: true,
+  bindings: [
+    { keys: ["j", "k", "ArrowDown", "ArrowUp"], action: "Next / previous list or row" },
+    { keys: ["Ctrl-d", "Ctrl-u"], action: "Ten rows down / up" },
+    { keys: ["g g", "G"], action: "First / last" },
+    { keys: ["Enter", "o"], action: "Open the list; open the paper, or its details when it is not in the library" },
+    { keys: ["/"], action: "Filter" },
+    { keys: ["q", "Escape"], action: "Clear the filter, else back" },
+    { keys: ["n"], action: "New list", scopes: ["index"] },
+    { keys: ["R"], action: "Rename the list", scopes: ["index"] },
+    { keys: ["A"], action: "Archive or restore the list", scopes: ["index"] },
+    { keys: ["z a"], action: "Show archived lists", scopes: ["index"] },
+    { keys: ["1", "2", "3", "4", "5"], action: "Views: sequence, topics, timeline, graph, next up", scopes: ["list"] },
+    { keys: ["v", "L"], action: "Next view; the graph view", scopes: ["list"] },
+    { keys: ["h", "l", "ArrowLeft", "ArrowRight"], action: "Previous / next column (topics, timeline, graph)", scopes: ["list"] },
+    { keys: ["a", "A"], action: "Add a paper, topic or claim by name; add from a paper's references or citing works", scopes: ["list"] },
+    { keys: ["x", "u"], action: "Remove the row; undo the removal", scopes: ["list"] },
+    { keys: ["r"], action: "Reading status: unread, reading, read", scopes: ["list"] },
+    { keys: ["e"], action: "Edit the row's note", scopes: ["list"] },
+    { keys: ["J", "K"], action: "Move the row down / up", scopes: ["list"] },
+    { keys: ["d d", "p", "P"], action: "Cut the row; put it below / above", scopes: ["list"] },
+    { keys: ["s", "S"], action: "Next sort; reverse it (view only)", scopes: ["list"] },
+    { keys: ["O", "T"], action: "New topic; file the paper under topics", scopes: ["list"] },
+    { keys: ["E", "X"], action: "Draw a prerequisite edge to the next row chosen; remove an edge", scopes: ["list"] },
+    { keys: ["z o", "z c", "z R", "z M", "z g"], action: "Open / close a topic group, all open / all closed; group by topic", scopes: ["list"] },
+  ],
+};
+
 // Reader and home keys that sit under the global table. Not exhaustive: the keys the global table could shadow.
 // The glossary's bare g (opened after a pause) is left out: it is a prefix of every g sequence by design.
 const READER: KeyContext = {
@@ -95,12 +127,13 @@ const READER: KeyContext = {
     { keys: ["Enter", "o"], action: "Open" },
     { keys: ["m", "p", "f", "2", "W", "H", "P", "R", "I", "C", "U", "+", "-"], action: "Reader controls" },
     { keys: ["T", "E", "?", ":"], action: "Application panels" },
+    { keys: ["Y", "M"], action: "Add the paper to a reading list; the lists it is on" },
     { keys: ["O", "s", "F"], action: "Overview outline, read the unit at the page, request model fields" },
     { keys: ["q", "Escape"], action: "Back" },
   ],
 };
 
-export const KEYMAP: readonly KeyContext[] = [GLOBAL, HISTORY, GRAPH, READER];
+export const KEYMAP: readonly KeyContext[] = [GLOBAL, HISTORY, GRAPH, LISTS, READER];
 
 /** Collisions that are deliberate; none are declared now. */
 export const KEYMAP_WAIVERS: readonly { context: string; keys: KeyChord; against: KeyChord; reason: string }[] = [];

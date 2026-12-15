@@ -8,6 +8,10 @@ import { GlossaryView } from "./components/GlossPanel";
 import { HelpOverlay } from "./components/HelpOverlay";
 import { HistoryPage } from "./components/HistoryPage";
 import { HomePage } from "./components/HomePage";
+import { ListMembership } from "./components/ListMembership";
+import { ListPage } from "./components/ListPage";
+import { ListPicker } from "./components/ListPicker";
+import { ListsPage } from "./components/ListsPage";
 import { NotesPanel } from "./components/NotesPanel";
 import { PageGrid } from "./components/PageGrid";
 import { PaperSwitcher } from "./components/PaperSwitcher";
@@ -21,15 +25,19 @@ import { useTabPhase } from "./hooks/useTabPhase";
 import { api } from "./lib/api";
 import { loadCopyIndex, peekCopyIndex } from "./lib/copyIndex";
 import { copyFromHash, libraryPapers, paperOfCopy, type LibraryPaper } from "./lib/library";
+import { announceListsChanged, LIST_COMMAND_EVENT, OPEN_LIST_MEMBERSHIP_EVENT, OPEN_LIST_PICKER_EVENT, type PickerTarget } from "./lib/listEvents";
+import { listRouteHash, parseListCommand, parseListRoute, resolveListName } from "./lib/listRoute";
+import type { ListViewId } from "./lib/listViews";
 import { handleNotesPaneKey } from "./lib/notesPaneKeys";
 import { fieldsPending, outlineOf, unitOfEntry, unitsOf, unitsOnPage } from "./lib/modelFields";
 import { overlappingHighlights, type WordRange } from "./lib/pageIndex";
 import type { ReadingIndex } from "./lib/readingIndex";
-import type { CopyDetail, CopyFields, CopyId, Highlight, ReadingStatus, Section, WorkDetail } from "./types";
+import type { CopyDetail, CopyFields, CopyId, Highlight, ListId, ReadingStatus, Section, WorkDetail } from "./types";
 
 type ViewMode = "abstract" | "overview" | "glossary" | "text" | "graph";
 type TextMode = "pdf" | "plain";
-type Route = "home" | "history";
+type Route = "home" | "history" | "lists" | "list";
+type ListAt = { list: ListId; view: ListViewId };
 
 const VIEW_ORDER: ViewMode[] = ["abstract", "overview", "glossary", "text", "graph"];
 const VIEW_STORAGE_KEY = "lysilogy.reader-view";
@@ -65,7 +73,21 @@ function initialView(): ViewMode {
 }
 
 function routeOf(hash: string): Route {
-  return hash === "#history" ? "history" : "home";
+  if (hash === "#history") return "history";
+  const list = parseListRoute(hash);
+  return list === null ? "home" : list.kind;
+}
+
+function listAtOf(hash: string): ListAt | null {
+  const route = parseListRoute(hash);
+  return route?.kind === "list" ? { list: route.list, view: route.view } : null;
+}
+
+function hashOf(route: Route, listAt: ListAt | null): string {
+  if (route === "history") return "#history";
+  if (route === "lists") return "#lists";
+  if (route === "list" && listAt !== null) return listRouteHash({ kind: "list", ...listAt });
+  return "#home";
 }
 
 /** Offer Esc or q to the PDF reader's local mode (search, selection, link hints); true when it took it. */
@@ -87,6 +109,8 @@ export function App() {
   const selectedIdRef = useRef(selectedId);
   useEffect(() => { selectedIdRef.current = selectedId; }, [selectedId]);
   const [route, setRoute] = useState<Route>(() => routeOf(window.location.hash));
+  const [listAt, setListAt] = useState<ListAt | null>(() => listAtOf(window.location.hash));
+  const [picker, setPicker] = useState<{ kind: "add" | "membership"; target: PickerTarget } | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [index, setIndex] = useState<{ copy: CopyId; index: ReadingIndex } | null>(null);
   const [indexError, setIndexError] = useState<string | null>(null);
@@ -280,9 +304,10 @@ export function App() {
     [requestNotesClose],
   );
 
-  const openHome = useCallback(function navigateHome(updateHistory = true, nextRoute: Route = "home"): void {
-    if (requestNotesClose(() => navigateHome(updateHistory, nextRoute))) return;
-    const hash = nextRoute === "history" ? "#history" : "#home";
+  const openHome = useCallback(function navigateHome(updateHistory = true, nextRoute: Route = "home", nextList: ListAt | null = null): void {
+    if (requestNotesClose(() => navigateHome(updateHistory, nextRoute, nextList))) return;
+    const hash = hashOf(nextRoute, nextList);
+    setListAt(nextList);
     if (updateHistory && window.location.hash !== hash) window.history.pushState(null, "", hash);
     if (selectedIdRef.current !== null) setHomeActiveId(selectedIdRef.current);
     selectedIdRef.current = null;
@@ -292,9 +317,18 @@ export function App() {
     setHelp(false);
     setSwitcherOpen(false);
     setCommandOpen(false);
+    setPicker(null);
     setMarkMode(false);
     setError(null);
   }, [requestNotesClose]);
+  const openList = useCallback((list: ListId, view: ListViewId = 1, replace = false): void => {
+    if (replace) {
+      window.history.replaceState(null, "", hashOf("list", { list, view }));
+      setListAt({ list, view });
+      return;
+    }
+    openHome(true, "list", { list, view });
+  }, [openHome]);
 
   // `g r` opens the history. Registered before any reader surface mounts, so their own `g`
   // handling sees the keys second.
@@ -315,11 +349,11 @@ export function App() {
       const now = Date.now();
       const afterG = pendingG !== 0 && now - pendingG < 600;
       pendingG = 0;
-      if (afterG && event.key === "r") {
+      if (afterG && (event.key === "r" || event.key === "l")) {
         event.preventDefault();
         event.stopImmediatePropagation();
         suppressGlossUntil.current = now + 900;
-        openHome(true, "history");
+        openHome(true, event.key === "r" ? "history" : "lists");
         return;
       }
       // Not consumed: gg and the glossary prefix keep working. A bare g followed by r is ours.
@@ -333,13 +367,15 @@ export function App() {
     const readRoute = (): void => {
       const id = copyFromHash(window.location.hash);
       const nextRoute = routeOf(window.location.hash);
+      const nextList = listAtOf(window.location.hash);
       // Browsers emit both events for a single back/forward hash traversal.
       if (id === selectedIdRef.current) {
         setRoute(nextRoute);
+        setListAt(nextList);
         return;
       }
       const applyRoute = () => {
-        if (id === null) openHome(false, nextRoute);
+        if (id === null) openHome(false, nextRoute, nextList);
         else if (papers !== null && paperOfCopy(papers, id) === undefined) {
           openHome(false);
           window.history.replaceState(null, "", "#home");
@@ -458,9 +494,45 @@ export function App() {
     }).catch((reason: unknown) => setError(failure(reason, "Could not save the highlight")));
   }, [copyHighlights]);
 
+  const runListCommand = useCallback((raw: string): boolean => {
+    const command = parseListCommand(raw);
+    if (command === null) return false;
+    // On a paper, :read and friends mark the paper; on a list page they mark the selected row.
+    if (command.kind === "read-status" && route !== "list") return false;
+    switch (command.kind) {
+      case "error": setError(command.message); break;
+      case "lists": openHome(true, "lists"); break;
+      case "read-status":
+      case "order":
+        if (route !== "list") setError("Open a list before using :order.");
+        else window.dispatchEvent(new CustomEvent(LIST_COMMAND_EVENT, { detail: command }));
+        break;
+      case "list":
+      case "delete-list":
+        api.lists().then((lists) => {
+          const found = resolveListName(lists, command.name);
+          if (found.kind === "missing") { setError(`No list is named “${command.name}”.`); return; }
+          if (found.kind === "ambiguous") { setError(`Several lists match: ${found.matches.map((list) => list.name).join(", ")}.`); return; }
+          if (command.kind === "list") { openList(found.list.id); return; }
+          return api.deleteList(found.list.id).then(() => {
+            setNotice(`Deleted “${found.list.name}”.`);
+            if (route === "list" && listAt?.list === found.list.id) openHome(true, "lists");
+            else announceListsChanged();
+          });
+        }).catch((reason: unknown) => setError(failure(reason, "Could not reach the lists.")));
+        break;
+      case "list-new":
+        api.createList(command.name).then((created) => openList(created.list.id))
+          .catch((reason: unknown) => setError(failure(reason, "Could not create the list.")));
+        break;
+    }
+    return true;
+  }, [listAt, openHome, openList, route]);
+
   const executeCommand = useCallback((rawCommand: string): void => {
-    const [name = "", ...extra] = rawCommand.trim().toLocaleLowerCase().split(/\s+/u);
     setCommandOpen(false);
+    if (runListCommand(rawCommand)) return;
+    const [name = "", ...extra] = rawCommand.trim().toLocaleLowerCase().split(/\s+/u);
     if (extra.length > 0) {
       setError(`Too many arguments for :${name}`);
       return;
@@ -493,7 +565,21 @@ export function App() {
       case "unread": setReadingStatus(name); break;
       default: setError(`Unknown command :${name}`);
     }
-  }, [openGlossary, openHome, selectedId, setReadingStatus, work]);
+  }, [openGlossary, openHome, runListCommand, selectedId, setReadingStatus, work]);
+
+  // `Y` adds the open paper to a list and `M` shows its lists; the graph and other pages ask
+  // for the same dialogs through window events.
+  useEffect(() => {
+    const onPicker = (event: Event): void => {
+      if (event instanceof CustomEvent) setPicker({ kind: event.type === OPEN_LIST_PICKER_EVENT ? "add" : "membership", target: event.detail as PickerTarget });
+    };
+    window.addEventListener(OPEN_LIST_PICKER_EVENT, onPicker);
+    window.addEventListener(OPEN_LIST_MEMBERSHIP_EVENT, onPicker);
+    return () => {
+      window.removeEventListener(OPEN_LIST_PICKER_EVENT, onPicker);
+      window.removeEventListener(OPEN_LIST_MEMBERSHIP_EVENT, onPicker);
+    };
+  }, []);
 
   useEffect(() => {
     const onFunctionKey = (event: KeyboardEvent): void => {
@@ -516,7 +602,7 @@ export function App() {
     return () => window.removeEventListener("keydown", onFunctionKey, true);
   }, []);
 
-  const overlayOpen = switcherOpen || commandOpen || help;
+  const overlayOpen = switcherOpen || commandOpen || help || picker !== null;
 
   useTabPhase({
     nativeTab: home,
@@ -666,6 +752,13 @@ export function App() {
         event.preventDefault(); event.stopImmediatePropagation();
         setToolbarPinned((value) => !value); setToolbarPeek(false); return;
       }
+      if (!isEditableTarget(event.target) && (event.key === "Y" || event.key === "M") && !home && !overlayOpen && !notesOpen && view !== "graph"
+        && document.querySelector('.pdf-reader[data-source-visual="true"], .pdf-reader[data-source-cursor="true"], .pdf-reader[data-source-local-mode="true"]') === null) {
+        event.preventDefault(); event.stopImmediatePropagation();
+        if (work === null) { setNotice("This file is not identified, so it cannot be on a list."); return; }
+        setPicker({ kind: event.key === "Y" ? "add" : "membership", target: { work: work.id, title: work.title } });
+        return;
+      }
       if (!isEditableTarget(event.target) && event.key === "E" && !home) {
         // The PDF's WORD-end motion owns E in Visual/Cursor mode, regardless of the
         // registration order of the app and reader's capture listeners.
@@ -696,7 +789,7 @@ export function App() {
     };
     window.addEventListener("keydown", onReaderKey, true);
     return () => window.removeEventListener("keydown", onReaderKey, true);
-  }, [commandOpen, focusing, help, home, markMode, notesOpen, openHome, openNotes, overlayOpen, readingPdf, requestNotesClose, route, switcherOpen, view]);
+  }, [commandOpen, focusing, help, home, markMode, notesOpen, openHome, openNotes, overlayOpen, readingPdf, requestNotesClose, route, switcherOpen, view, work]);
 
   const byline = useMemo(() => {
     if (paper === undefined) return "";
@@ -731,8 +824,9 @@ export function App() {
             <button type="button" aria-label="Lysilogy home" title="Home" onClick={() => openHome()}>⌂</button>
             <button type="button" aria-label="Find a paper (F1)" title="Find a paper (F1 / F10)" onClick={() => setSwitcherOpen(true)}>⌕</button>
             <button type="button" aria-label="Reading history (g r)" title="Reading history (g r)" onClick={() => openHome(true, "history")}>↺</button>
+            <button type="button" aria-label="Reading lists (g l)" title="Reading lists (g l)" onClick={() => openHome(true, "lists")}>☰</button>
           </nav>
-          {home ? <span className="home-topbar-label">{route === "history" ? "Reading history" : "Library"}</span> : <div className="view-switch" role="group" aria-label="Reader view">
+          {home ? <span className="home-topbar-label">{route === "history" ? "Reading history" : route === "lists" || route === "list" ? "Reading lists" : "Library"}</span> : <div className="view-switch" role="group" aria-label="Reader view">
             {viewButton("abstract", "Abstract")}
             {viewButton("overview", "Overview")}
             {viewButton("glossary", "Glossary")}
@@ -754,6 +848,11 @@ export function App() {
           {home && route === "history" && <HistoryPage
             keyboardEnabled={!overlayOpen} papers={papers ?? []}
             onOpenCopy={(copy, page) => selectPaper(copy, true, page)} onNotice={setNotice} onError={setError} />}
+          {home && route === "lists" && <ListsPage keyboardEnabled={!overlayOpen} onOpenList={(list) => openList(list)}
+            onHome={() => openHome()} onNotice={setNotice} onError={setError} />}
+          {home && route === "list" && listAt !== null && <ListPage key={listAt.list} list={listAt.list} view={listAt.view}
+            keyboardEnabled={!overlayOpen} papers={papers ?? []} onView={(view) => openList(listAt.list, view, true)}
+            onBack={() => openHome(true, "lists")} onOpenCopy={(copy) => selectPaper(copy)} />}
           {!loading && home && route === "home" && <HomePage papers={papers ?? []}
             darkInk={darkInk} onToggleInk={() => setDarkInk((value) => !value)}
             query={homeQuery} onQuery={setHomeQuery} onSelect={(id) => selectPaper(id)} activeId={homeActiveId} onActive={setHomeActiveId}
@@ -835,6 +934,7 @@ export function App() {
               papers={papers ?? []}
               keyboardEnabled={!overlayOpen && !notesOpen}
               onOpenCopy={(copy) => selectPaper(copy)}
+              onAddToList={(card) => setPicker({ kind: "add", target: { work: card.id, title: card.title } })}
             />
           ) : (
             <section className="text-view" aria-label="Full paper text">
@@ -880,6 +980,10 @@ export function App() {
         />
       )}
       {commandOpen && <CommandMenu onClose={() => setCommandOpen(false)} onExecute={executeCommand} />}
+      {picker?.kind === "add" && <ListPicker target={picker.target} onClose={() => setPicker(null)}
+        onDone={(message) => { setPicker(null); setNotice(message); }} />}
+      {picker?.kind === "membership" && <ListMembership target={picker.target} onClose={() => setPicker(null)}
+        onOpenList={(list) => { setPicker(null); openList(list); }} />}
 
       {error !== null && (
         <div className="toast error-toast" role="alert">
