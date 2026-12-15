@@ -4,6 +4,7 @@
 pub mod extract;
 pub mod identify;
 pub mod model;
+pub mod openalex;
 pub mod store;
 
 pub use store::{Error, Result, Store};
