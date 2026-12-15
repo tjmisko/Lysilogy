@@ -611,3 +611,53 @@ fn should_refuse_a_label_when_raw_sql_writes_text_outside_the_vocabulary() {
     assert!(refused.is_err(), "the schema refuses a role outside the vocabulary");
     assert_eq!(store.citation(edge).unwrap().role, None);
 }
+
+fn assertion_count(raw: &rusqlite::Connection) -> i64 {
+    raw.query_row("SELECT COUNT(*) FROM assertion", [], |row| row.get(0)).unwrap()
+}
+
+#[test]
+fn should_record_nothing_new_when_the_same_source_repeats_a_value() {
+    let (_dir, mut store, raw) = store_on_disk();
+    let id = work(&mut store, "W1", "Title", Some(2019));
+    let recorded = assertion_count(&raw);
+    assert_eq!(work(&mut store, "W1", "Title", Some(2019)), id);
+    assert_eq!(assertion_count(&raw), recorded, "re-ingesting the same values adds no assertions");
+
+    let first = store.assert_work_field(id, &WorkField::Year(Year(2020)), Source::User.into()).unwrap();
+    let again = store.assert_work_field(id, &WorkField::Year(Year(2020)), Source::User.into()).unwrap();
+    assert_eq!(first, again);
+    let other_passage = Provenance { passage_id: Some(PassageId(1)), ..Source::User.into() };
+    raw.execute_batch(
+        "INSERT INTO copy (id, work_id, sha256, path, format, added_at) VALUES (1, 1, 'h', 'a.pdf', 'pdf', 'now');
+         INSERT INTO passage (id, copy_id, page, start_word, end_word, text) VALUES (1, 1, 1, 0, 0, 'x');",
+    )
+    .unwrap();
+    let supported = store.assert_work_field(id, &WorkField::Year(Year(2020)), other_passage).unwrap();
+    assert_ne!(supported, first, "new support is a new assertion");
+}
+
+#[test]
+fn should_keep_a_value_rejected_when_its_source_asserts_it_again() {
+    let mut store = store();
+    let id = work(&mut store, "W1", "Title", Some(1899));
+    let year = store.assert_work_field(id, &WorkField::Year(Year(1899)), Source::OpenAlex.into()).unwrap();
+    store.reject_assertion(year).unwrap();
+    assert_eq!(store.work(id).unwrap().year, None);
+    work(&mut store, "W1", "Title", Some(1899));
+    assert_eq!(store.work(id).unwrap().year, None, "re-ingest does not revive a rejected value");
+    work(&mut store, "W1", "Title", Some(1999));
+    assert_eq!(store.work(id).unwrap().year, Some(Year(1999)), "a different value is a new assertion");
+}
+
+#[test]
+fn should_add_an_assertion_when_a_source_returns_to_an_earlier_value() {
+    let (_dir, mut store, raw) = store_on_disk();
+    let id = work(&mut store, "W1", "Title", Some(2019));
+    work(&mut store, "W1", "Title", Some(2020));
+    work(&mut store, "W1", "Title", Some(2019));
+    assert_eq!(store.work(id).unwrap().year, Some(Year(2019)), "the newest value wins");
+    let years: i64 =
+        raw.query_row("SELECT COUNT(*) FROM assertion WHERE field = 'year'", [], |row| row.get(0)).unwrap();
+    assert_eq!(years, 3);
+}

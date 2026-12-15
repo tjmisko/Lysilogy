@@ -223,6 +223,29 @@ fn assert_in(
     if exists.is_none() {
         return Err(Error::NotFound { record: layout.record, id: subject_id });
     }
+    // The newest assertion from this source, if it says the same thing with the same
+    // support, is this assertion: asserting again neither duplicates it nor revives it
+    // after a rejection.
+    let newest: Option<(AssertionId, bool)> = tx
+        .query_row(
+            "SELECT id, value IS ?5 AND run_id IS ?6 AND passage_id IS ?7 FROM assertion \
+             WHERE subject_kind = ?1 AND subject_id = ?2 AND field = ?3 AND source = ?4 \
+             ORDER BY id DESC LIMIT 1",
+            params![
+                layout.subject,
+                subject_id,
+                layout.column,
+                provenance.source,
+                value,
+                provenance.run_id,
+                provenance.passage_id
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((id, true)) = newest {
+        return Ok(id);
+    }
     tx.execute(
         "INSERT INTO assertion (subject_kind, subject_id, field, value, source, run_id, passage_id, created_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",

@@ -67,7 +67,8 @@ the passage that supports it, and a status.
 
 The current value is the best assertion that is not rejected. Source precedence:
 user, publisher, OpenAlex, Semantic Scholar, paper, model. Within one source the newest
-wins. Rejecting an assertion recomputes the column; a title never
+wins. When a source repeats its newest value with the same run and passage, nothing new is
+recorded, so re-ingesting is idempotent and does not revive a rejected value. Rejecting an assertion recomputes the column; a title never
 becomes empty, while an optional field clears when no value remains.
 
 Model runs are recorded in `model_run` (provider, model, task, prompt version, tokens,
