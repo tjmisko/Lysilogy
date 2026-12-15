@@ -3,6 +3,8 @@
 
 pub mod extract;
 pub mod identify;
+pub mod ingest;
+pub mod library;
 pub mod model;
 pub mod openalex;
 pub mod store;
