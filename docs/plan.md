@@ -3,6 +3,26 @@
 Status: 2026-12-15. This repository replaces the first version (now archived as
 `lysilogy-legacy`). The frontend carries over; the backend is rewritten around a graph.
 
+## Status (2026-12-15)
+
+| Phase | State |
+|---|---|
+| P0 repositories | Done |
+| P1 ontology and store | Done |
+| P2 ingest with no model calls | Done: 127 of 141 extracted PDFs identified, 16,471 works, 21,671 citations |
+| P3 model fields | Done except grading the comparison sample and confirming the default models; model highlights, edge labels, section cropping and streaming not built |
+| P4 switch the frontend | Done, including the model fields since P3 part 2 |
+| P5 graph views and lists | Done; a graph view without an open paper is not built |
+
+Checked end to end twice, the second time after P5 (below). Production Rust is 9,529 lines
+of the 12,000 budget (non-blank, non-comment lines in `src/` before the first
+`#[cfg(test)]`).
+
+Model spend, all on 2026-12-15: $24.66 in the real store's ledger (459 runs, 30 of them
+failed at $3.42; the P3 part 1 report gives $9.91 and part 2 $14.58), and $0.06 in the
+second end-to-end check's scratch store. With the default models a paper costs about
+$0.11 at batch prices; a 4-page paper asked for from the app (direct calls) cost $0.06.
+
 ## Why rebuild
 
 The first backend had 125k lines of Rust (67k production, 58k tests). Over 135 library
@@ -99,8 +119,8 @@ difference rather than hiding it. Compare Opus 5.5, Sonnet 5.5 and DeepSeek v4.1
 Done when Overview fields and glance fields exist for all library papers, with cost and
 time per paper measured, the three models compared, and a sample graded.
 
-**P4: switch the frontend.** Done 2026-12-15, except the model fields, which wait for
-P3 (results below). The API follows the ontology; `web/src/lib/api.ts` and
+**P4: switch the frontend.** Done 2026-12-15; the model fields joined in P3 part 2
+(results below). The API follows the ontology; `web/src/lib/api.ts` and
 `types.ts` change to match it. Delete panels for dropped features.
 Done when Abstract, Overview, Glossary and Text, highlights, notes and the graph overlay
 all run on real data.
@@ -364,6 +384,44 @@ the store (`~/.cache/lysilogy-rebuild/p5-data`); screenshots are in
   overlay's focus, marks, tags, panes and year bars; 132 restored list tests. `npm test` runs
   359; the key-map audit now covers the person, venue and list pages.
 
+## Second end-to-end check (2026-12-15)
+
+Done after P5 by someone who built none of it: the README from a fresh clone, a config
+file of its own and a new data directory seeded with the OpenAlex response cache; then
+every route and the UI against the real store on 127.0.0.1:7320. Screenshots are in
+`~/.cache/lysilogy-rebuild/screens/e2e2/`.
+
+- **Fresh clone:** `cargo build --release` 71 s (970 MB peak), `npm ci && npm run build`
+  10 s. Ingest 36 s wall, 215 MB peak, 0 OpenAlex requests (522 cached), the same counts as
+  the real store; a rerun took 0.03 s. One identification looked wrong and is not: the
+  file named "Finding Generalizable Evidence..." holds the ELMo paper.
+- **Model fields from the app:** a paper with none (Dijkstra's 4-page GOTO letter) showed
+  the empty state with its Request button in Abstract, Overview and Glossary. `F` ran
+  structure (DeepSeek, 14 s), glance and glossary (Sonnet, 5 s and 9 s) for $0.063 in
+  total; all three views filled in. A second request skipped all three tasks.
+- **API:** 183 calls covering every route in `docs/api.md` with good and bad input. All
+  answered as documented apart from the points under What remains. Fixed: deleting a list
+  edge that does not exist now answers 404 `list_edge_not_found` (it said
+  `list_node_not_found` and named a node that exists).
+- **UI (Playwright, Chromium):** home and its filter; Abstract, Overview, Glossary and Text
+  on RT-2, The Procedure Fetish and (Global) Optimization, with the headline quote, section
+  focus from the outline and from a unit card, `]` to the next unit, and glossary first-use
+  links opening the right page; a highlight made in Text with Visual mode, shown in Overview
+  and removed; plain text; a note line typed in Vim and saved with Ctrl S (then restored);
+  the graph at one and two hops and with references or citing works only, a person, a
+  co-author, a venue, a mark and a tag from the venue view, recentring and walking back; and
+  a reading list built with add by name, status, note, reorder, a prerequisite edge, remove
+  and undo, all five views, `:order year`, `Y` from the reader, and `:delete-list` refusing a
+  prefix. No console errors apart from the expected 409 when `Y` adds a paper already on the
+  list.
+- **Fixed in the frontend:** scanned PDFs whose images are JBIG2 (the Dijkstra letter)
+  drew blank pages, because pdf.js was given no URL for its image decoders, CMaps or
+  standard fonts. `vite.config.ts` now serves them under `/pdfjs/` and copies them into the
+  build. Units starting on the same page drew their labels on top of each other; they now
+  stack.
+- **Search latency:** `/api/works?q=` took 30–400 ms, but 4–28 s while other builds held
+  the machine at a load average of 24–60. It is a LIKE scan over titles and author names.
+
 ## What remains
 
 **P3: model fields.** Parts 1 and 2 are done. To do:
@@ -389,10 +447,18 @@ them); and list generation, which stays out of v1.
   re-identification when matching rules change and no refresh of works already in the
   graph; Semantic Scholar contexts are not ingested; authors with neither an OpenAlex ID
   nor an ORCID are skipped.
-- Server: deleting a list edge that does not exist reports `list_node_not_found`; search
-  uses LIKE scans (about 150 ms); multi-range requests get the whole file; a highlight
-  cannot cross a page break.
+- Server: search uses LIKE scans (30–400 ms, seconds under heavy machine load; full-text
+  search would fix it); multi-range requests get the whole file; a highlight cannot cross a
+  page break; a missing file under `/assets/` gets `index.html` with 200 rather than a 404;
+  `/pages` and `/text` of an unextracted copy answer 200 and empty rather than
+  `not_extracted`; a highlight whose end comes before its start is refused as
+  `passage_outside_page`.
+- Data: 5,592 works in the real store still have no kind; ingest does not refresh works
+  already in the graph.
 - Frontend: no browser tests in the repository for the reader's Vim modes or the notes
   editor; history loads more only when `j` passes the last row; ID types are not branded;
-  the bundle is 1.4 MB with no code splitting; the key map still lists the model-highlight
-  toggle (`H`).
+  the bundle is 1.5 MB with no code splitting; the key map and the Overview still offer the
+  model-highlight toggle (`H`) though no model highlights exist; `Y` posts to a list already
+  holding the paper and shows the server's 409 as "Already on this list"; requests whose
+  reply is a bare 204 show as aborted in Chromium's network log because the body is never
+  read.
