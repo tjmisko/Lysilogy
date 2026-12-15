@@ -1147,3 +1147,38 @@ async fn should_refuse_a_fields_request_when_no_model_is_configured() {
         send(&app, Request::post(format!("/api/copies/{copy}/fields")).body(Body::empty()).unwrap()).await;
     assert_error(&reply, StatusCode::SERVICE_UNAVAILABLE, "fields_unavailable");
 }
+
+#[tokio::test]
+async fn should_refuse_a_fields_request_when_the_copy_is_missing_unextracted_or_its_provider_has_no_key() {
+    let (mut store, copy, _) = fields_fixture();
+    let bare = add_copy(&mut store, 2, "Unread.pdf");
+    let runner = lysilogy::fields::Runner {
+        store: std::sync::Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap())),
+        clients: std::sync::Arc::new(lysilogy::fields::Clients::new(None, None).unwrap()),
+        library: std::path::PathBuf::from("/nonexistent"),
+        budget: Usd::try_from(1.0).unwrap(),
+    };
+    let config = Config {
+        library: std::path::PathBuf::from("/nonexistent"),
+        notes: std::path::PathBuf::from("/nonexistent"),
+        vimrc: std::path::PathBuf::from("/nonexistent"),
+        web: None,
+        models: Models::default(),
+        field_runs: Some(std::sync::Arc::new(api::FieldRuns::new(std::sync::Arc::new(runner)))),
+    };
+    let app = api::router(Db::single(store), config);
+    let post = |copy: &str| Request::post(format!("/api/copies/{copy}/fields")).body(Body::empty()).unwrap();
+    assert_error(&send(&app, post("999")).await, StatusCode::NOT_FOUND, "copy_not_found");
+    assert_error(
+        &send(&app, post(&bare.to_string())).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "not_extracted",
+    );
+    assert_error(
+        &send(&app, post(&copy.to_string())).await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "fields_unavailable",
+    );
+    let fields = get(&app, &format!("/api/copies/{copy}/fields")).await.json();
+    assert!(fields["request"].is_null(), "a refused request is not queued");
+}

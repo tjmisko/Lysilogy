@@ -55,7 +55,7 @@ yet.
 | Route | Does |
 |---|---|
 | `GET /api/copies/{copy}/fields` | The copy's model fields and runs (below) |
-| `POST /api/copies/{copy}/fields` | Queues the configured tasks for the copy in the server process: 202 `{state: "running"}`. A task that already succeeded with its model and prompt is skipped; a copy with no work gets structure only. 503 `fields_unavailable` when no provider key file or budget is configured, 422 `not_extracted` for a copy with no pages. Asking again while a request runs returns the same 202 |
+| `POST /api/copies/{copy}/fields` | Queues the configured tasks for the copy in the server process: 202 `{state: "running"}`. A task that already succeeded with its model and prompt is skipped; a copy with no work gets structure only. 503 `fields_unavailable` when no provider key file or budget is configured, or a configured model's key file could not be read, 422 `not_extracted` for a copy with no pages. Asking again while a request runs returns the same 202 |
 
 `GET` returns `{copy, work, tasks, sections, glance, glossary, request}`:
 

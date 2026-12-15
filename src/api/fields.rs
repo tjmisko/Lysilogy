@@ -23,7 +23,8 @@ use crate::store::CopyFields;
 pub enum RequestState {
     Running,
     Done,
-    /// The request stopped before a run was recorded, for example over budget.
+    /// A task could not run, for example over budget. A run that was recorded and
+    /// failed shows in the copy's runs instead.
     Failed {
         error: String,
     },
@@ -95,6 +96,16 @@ pub async fn request_fields(
             message: "the copy has no extracted pages to run models on",
         });
     }
+    let plan: Vec<_> = TASKS
+        .into_iter()
+        .filter(|&task| task == Task::Structure || card.work.is_some())
+        .map(|task| (task, state.models.for_task(task)))
+        .collect();
+    if plan.iter().any(|(_, model)| !runs.runner.clients.has(model.provider())) {
+        return Err(ApiError::Unavailable(
+            "no key could be read for a configured model's provider: check [providers] api_key_file in the config file",
+        ));
+    }
     {
         let mut requests = runs.requests();
         if requests.get(&copy) == Some(&RequestState::Running) {
@@ -102,11 +113,6 @@ pub async fn request_fields(
         }
         requests.insert(copy, RequestState::Running);
     }
-    let plan: Vec<_> = TASKS
-        .into_iter()
-        .filter(|&task| task == Task::Structure || card.work.is_some())
-        .map(|task| (task, state.models.for_task(task)))
-        .collect();
     tokio::spawn(async move {
         let errors = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&errors);
