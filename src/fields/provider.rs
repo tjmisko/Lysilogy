@@ -190,6 +190,8 @@ pub struct Reply {
     pub cost: Option<Usd>,
     /// The JSON text, or why there is none.
     pub output: Result<String, (RunFailure, String)>,
+    /// The text that came back, kept for the ledger even when the output failed.
+    pub text: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -359,9 +361,9 @@ impl Anthropic {
                 Err((RunFailure::Truncated, format!("output reached {MAX_OUTPUT_TOKENS} tokens")))
             }
             _ if text.trim().is_empty() => Err((RunFailure::Schema, "the reply has no text".to_owned())),
-            _ => Ok(text),
+            _ => Ok(text.clone()),
         };
-        Ok(Reply { usage, cost: Usd::try_from(dollars).ok(), output })
+        Ok(Reply { usage, cost: Usd::try_from(dollars).ok(), output, text })
     }
 }
 
@@ -455,6 +457,7 @@ impl OpenRouter {
             (tokens, usage.cost.and_then(|cost| Usd::try_from(cost).ok()))
         });
         let choice = reply.choices.first();
+        let text = choice.and_then(|choice| choice.message.content.clone()).unwrap_or_default();
         let output = match (reply.error, choice) {
             (Some(error), _) => Err((RunFailure::Request, error.to_string())),
             (None, None) => Err((RunFailure::Request, "the reply has no choices".to_owned())),
@@ -467,7 +470,7 @@ impl OpenRouter {
                 (reason, _) => Err((RunFailure::Schema, format!("no content (finish reason {reason:?})"))),
             },
         };
-        Ok(Reply { usage, cost, output })
+        Ok(Reply { usage, cost, output, text })
     }
 }
 
@@ -566,6 +569,11 @@ mod tests {
             Anthropic::reply("claude-opus-5-5", cut).unwrap().output,
             Err((RunFailure::Truncated, _))
         ));
+        assert_eq!(
+            Anthropic::reply("claude-opus-5-5", cut).unwrap().text,
+            "{\"a\":",
+            "the partial output is kept"
+        );
         let empty = br#"{"model":"claude-opus-5-5","stop_reason":"end_turn","content":[],"usage":{}}"#;
         assert!(matches!(
             Anthropic::reply("claude-opus-5-5", empty).unwrap().output,

@@ -430,18 +430,18 @@ impl Runner {
                 },
                 None,
             ),
-            Ok(Reply { usage, cost, output: Err(failure) }) => (
+            Ok(Reply { usage, cost, output: Err(failure), text }) => (
                 RunEnd {
                     usage: Some(usage),
                     cost,
                     failure: Some(failure),
-                    output: None,
+                    output: (!text.is_empty()).then_some(text),
                     admitted: 0,
                     dropped: 0,
                 },
                 None,
             ),
-            Ok(Reply { usage, cost, output: Ok(output) }) => match admit(task, &output, &text) {
+            Ok(Reply { usage, cost, output: Ok(output), .. }) => match admit(task, &output, &text) {
                 Ok(kept) => (
                     RunEnd {
                         usage: Some(usage),
