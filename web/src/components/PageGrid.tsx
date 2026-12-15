@@ -235,8 +235,8 @@ export function PageGrid({
           return <article key={page.number} className={`source-page ${page.number === activePage ? "is-active" : ""} ${firstUnit === undefined ? "" : "has-unit"}`}
             data-page={page.number} role="listitem"
             style={{ aspectRatio: `${page.width} / ${page.height}`, ...(firstUnit === undefined ? {} : unitColour(firstUnit.ordinal)) }}>
-            {pageUnits.filter((unit) => unit.first === page.number).map((unit) => <button key={unit.id} type="button"
-              className="unit-label" style={unitColour(unit.ordinal)} tabIndex={-1}
+            {pageUnits.filter((unit) => unit.first === page.number).map((unit, stacked) => <button key={unit.id} type="button"
+              className="unit-label" style={{ ...unitColour(unit.ordinal), top: `${4 + stacked * 20}px` }} tabIndex={-1}
               onClick={() => onOpenUnit(units.indexOf(unit))} title={unit.summary ?? unit.title}>
               {unit.title}
             </button>)}
