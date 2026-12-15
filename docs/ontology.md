@@ -1,7 +1,8 @@
 # Ontology
 
 The graph stored in `.lysilogy/graph.db` (SQLite). The schema is in
-`migrations/0001_graph.sql`; writes are in `src/graph.rs`, reads in `src/query.rs`.
+`migrations/0001_graph.sql`. The types are in `src/model/`; the store is in `src/store/`
+(writes in `write.rs`, field assertions in `field.rs`, reads in `query.rs`).
 
 ## Nodes
 
@@ -16,10 +17,20 @@ The graph stored in `.lysilogy/graph.db` (SQLite). The schema is in
 | Passage: a located span of words in a Copy | `passage` | row ID |
 
 A work with no external identifier is always created fresh; matching by title belongs
-to ingest, not the store. Identifiers are normalized before matching: OpenAlex IDs lose
-their URL, DOIs are lowercased without `https://doi.org/`, arXiv IDs lose `arXiv:` and
-their version. Two identifiers that point at different works are refused
-(`Error::IdConflict`) instead of merged.
+to ingest, not the store. Identifiers are types (`src/model/identifier.rs`) whose parsers
+validate and normalize, so the store only ever matches normal forms:
+
+| Type | Normal form | Parsing accepts |
+|---|---|---|
+| `OpenAlexId<E>` | `W123`, `A123`, `S123`, `T123` | the `openalex.org` and API URLs, either case; refuses another entity's prefix |
+| `Doi` | `10.1145/abc.123` | `https://doi.org/`, `dx.doi.org`, `doi:`; ASCII case is folded |
+| `ArxivId` | `2101.00001`, `hep-th/9901001` | `arXiv:`, `arxiv.org/abs/`, and a version suffix, which is dropped |
+| `Orcid` | `0000-0002-1825-0097` | the `orcid.org` URL, no hyphens; the check digit must agree |
+| `IssnL` | `0028-0836` | no hyphen, a lowercase `x`; the check digit must agree |
+| `ContentHash` | 64 lowercase hex digits | either case |
+
+Two identifiers that point at different works are refused (`Error::IdConflict`) instead
+of merged.
 
 ## Edges
 
@@ -34,11 +45,23 @@ their version. Two identifiers that point at different works are refused
 Edges are dated by the citing or published work's year, so time is a filter on queries
 rather than a separate structure. A work cannot cite itself.
 
+## Vocabularies
+
+Every column with a closed set of values has a CHECK constraint and an enum in
+`src/model/vocabulary.rs` that stores the same text: work kind (OpenAlex work types),
+venue kind (OpenAlex source types; a preprint server is a `repository`), copy format and
+version, citation role, engagement (`substantive`, `perfunctory`, `not_shown`), source,
+assertion status and subject, section kind, reading status, list node and edge kinds,
+model run status, and highlight origin. `tests/schema.rs` checks each enum against its
+columns.
+
 ## Fields and provenance
 
 Descriptive values (a work's title, year, kind, abstract, venue and citation count; a
 citation's role and engagement) have one current value in a column and every candidate
-value in `assertion`. Each assertion records its source, the model run that produced it,
+value in `assertion`. A value is written as a `WorkField` or `CitesField`, whose variants
+carry typed values, so a year cannot be asserted as text or a role on a work. Each
+assertion records its source, the model run that produced it,
 the passage that supports it, and a status.
 
 The current value is the best assertion that is not rejected. Source precedence:
