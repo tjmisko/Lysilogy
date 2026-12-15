@@ -112,11 +112,10 @@ pub struct Identifiers {
 impl Identifiers {
     /// Adds every DOI and arXiv ID printed in `text`.
     pub fn scan(&mut self, text: &str) {
-        let mut tokens = text.split_whitespace().peekable();
-        while let Some(token) = tokens.next() {
-            let stamped = tokens.peek().is_some_and(|next| next.starts_with('['));
-            if stamped
-                && self.arxiv_stamp.is_none()
+        let tokens: Vec<&str> = text.split_whitespace().collect();
+        for (at, &token) in tokens.iter().enumerate() {
+            if self.arxiv_stamp.is_none()
+                && is_arxiv_stamp(&tokens[at..])
                 && let Some(arxiv) = arxiv_in(token).and_then(|arxiv| arxiv.parse::<ArxivId>().ok())
             {
                 self.arxiv_stamp = Some(arxiv);
@@ -133,6 +132,26 @@ impl Identifiers {
             }
         }
     }
+}
+
+/// Whether `tokens` start with arXiv's margin stamp: a versioned ID, a category in
+/// brackets and a date, as in `arXiv:2001.08361v1 [cs.LG] 23 Jan 2020`. A citation such
+/// as `arXiv:1706.03762 [cs.CL]` lacks the version or the date.
+fn is_arxiv_stamp(tokens: &[&str]) -> bool {
+    let [id, category, day, month, year, ..] = tokens else { return false };
+    let versioned = id
+        .rsplit_once('v')
+        .is_some_and(|(_, version)| !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit()));
+    let numeric = |text: &str, digits: std::ops::RangeInclusive<usize>| {
+        digits.contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    versioned
+        && category.starts_with('[')
+        && category.ends_with(']')
+        && numeric(day, 1..=2)
+        && month.len() == 3
+        && month.chars().all(char::is_alphabetic)
+        && numeric(year, 4..=4)
 }
 
 /// The `10.NNNN/suffix` part of a token, if it has one.
@@ -512,6 +531,19 @@ mod tests {
         let mut unstamped = Identifiers::default();
         unstamped.scan("arXiv:1706.03762");
         assert_eq!(unstamped.arxiv_stamp, None);
+    }
+
+    #[test]
+    fn should_not_take_a_cited_id_as_the_stamp_when_it_lacks_a_version_or_a_date() {
+        let mut found = Identifiers::default();
+        found.scan(
+            "Vaswani et al. arXiv:1706.03762 [cs.CL] 12 Jun 2017. Brown et al. arXiv:2005.14165v4 [cs.CL], 2020. \
+             arXiv:2001.08361v1 [cs.LG] 23 January 2020 arXiv:2001.08361v [cs.LG] 23 Jan 2020",
+        );
+        assert_eq!(found.arxiv_stamp, None);
+        assert_eq!(found.arxiv.len(), 3);
+        found.scan("arXiv:2001.08361v1 [cs.LG] 23 Jan 2020");
+        assert_eq!(found.arxiv_stamp.map(|id| id.to_string()).as_deref(), Some("2001.08361"));
     }
 
     #[test]
