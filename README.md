@@ -26,3 +26,14 @@ cargo run --release -- stats
 positions with Poppler, identifies each paper, and pulls its OpenAlex record, references
 and most-cited citing works into `.lysilogy/graph.db`. OpenAlex responses are cached in
 `.lysilogy/cache/openalex`, so a rerun or a rebuild of the database asks for nothing new.
+
+## Serve
+
+```sh
+(cd web && npm ci && npm run build)
+cargo run --release -- serve    # --bind 127.0.0.1:7319 --notes Notes --vimrc .vimrc
+```
+
+`serve` answers the HTTP API in [docs/api.md](docs/api.md) from `.lysilogy/graph.db` and
+serves the built frontend from `web/dist`. Notes are Markdown files in `Notes/`, named
+after each PDF.

@@ -1,0 +1,89 @@
+# HTTP API
+
+`lysilogy serve` runs it (default `127.0.0.1:7319`; `--bind`, `--library`, `--data`,
+`--notes`, `--vimrc`, `--web`). The code is in `src/api/`; the types it returns are in
+`src/store/`. Routes follow the ontology: a **work** is the paper as an idea, a **copy**
+is one file of it. The reader opens a copy; reading state, lists and graph reads belong
+to works.
+
+IDs in paths are the store's row IDs. Times are UTC RFC 3339 with milliseconds. An error
+is JSON `{"error": code, "message": text}` with a matching status: 400 for a request that
+does not parse (`invalid_path`, `invalid_query`, `invalid_body`), 404 for a missing row
+(`work_not_found`, `copy_not_found`, ...) or file (`file_missing`), 409 for a conflict
+(`list_exists`, `item_exists`, `edge_cycle` with a `cycle` array, `notes_conflict`), 422
+for a request the graph refuses (`passage_outside_page`, `empty_name`, `order_mismatch`,
+`constraint_violation`). Unknown query fields and body fields are refused.
+
+Model fields (outline, glance fields, glossary, edge labels) are not served yet; they are
+absent from responses, not empty.
+
+## Library and graph
+
+| Route | Returns |
+|---|---|
+| `GET /api/library?q=&offset=&limit=` | Works with a file in the library, and files with no work, by title. Each term of `q` must match a title, author or path. `{total, offset, items}` |
+| `GET /api/works?q=&offset=&limit=` | Any work in the graph by title or author; library works first, then most cited |
+| `GET /api/works/{work}` | Identifiers, title, year, kind, OpenAlex abstract, venue, authors, topics, copies, citation counts, reading state |
+| `GET /api/works/{work}/references` | Works it cites, oldest first, paged |
+| `GET /api/works/{work}/cited-by` | Works citing it, oldest first, paged |
+| `GET /api/works/{work}/neighbourhood?hops=1..3&limit=` | Works within `hops` citations, nearest first, with `[citing, cited]` edges among them; `truncated` when the limit cut it |
+| `GET /api/people/{person}?since=YEAR` | The person, their works, and co-authors by shared works |
+| `GET /api/venues/{venue}?year=&offset=&limit=` | The venue, works per year, and its works newest first |
+
+`limit` defaults to 50 and is capped at 500.
+
+## Reader
+
+| Route | Does |
+|---|---|
+| `GET /api/copies/{copy}` | The file: path, format, pages, identification, its work's card |
+| `GET /api/copies/{copy}/file` | The bytes. Honors one `Range` (206, or 416 with `Content-Range: bytes */N`) and `If-Range`; the `ETag` is the content hash |
+| `GET /api/copies/{copy}/pages?first=&last=` | Up to 100 pages: `text`, `first_word` and one `[x_min, y_min, x_max, y_max]` box per word. Word `n` of `text` is copy word `first_word + n` |
+| `GET /api/copies/{copy}/text` | The whole text with a `[page N]` line before each page |
+| `GET`, `POST /api/copies/{copy}/highlights` | List, or create from `{start_word, end_word, kind?, note?}` (copy-wide word indices on one page) |
+| `DELETE /api/highlights/{highlight}` | 204 |
+| `GET`, `PUT /api/copies/{copy}/note` | The Markdown note `{filename, text, revision}`; a save sends `{text, revision}` and conflicts if the file changed |
+| `POST /api/copies/{copy}/note/open` | Creates the note from the template with `{created_at}` (the reader's local time) unless it exists |
+| `GET /api/notes/vimrc` | `{path, text, exists}` of the configured Vimrc, uncached |
+| `GET /api/copies/{copy}/position` | The newest page reached, or `null` |
+| `PUT /api/works/{work}/reading-state` | `{status: unread \| reading \| read}` |
+
+Notes are files under `--notes`, opened without following symlinks. Library files are
+served only if they resolve inside `--library`.
+
+## History
+
+| Route | Does |
+|---|---|
+| `POST /api/history/events` | `{events: [{at, session, client_seq, kind, work?, copy?, list?, page?, dwell_ms?, payload?}]}`, at most 500; JSON whatever the content type, for `sendBeacon`. Returns `{accepted, duplicates}` |
+| `GET /api/history?before=&kinds=a,b&q=&limit=` | Events newest first grouped by session, with `next_before` to continue |
+| `GET /api/works/{work}/history` | First and last seen, opens, dwell time, position |
+| `GET /api/history/inspected?limit=` | Works inspected in graph views, most recent first, with counts |
+
+## Tags and marks
+
+| Route | Does |
+|---|---|
+| `GET`, `POST /api/tags` | Tags with work counts; create from `{name, color: "#rrggbb"}` (names are unique ignoring case) |
+| `PATCH`, `DELETE /api/tags/{tag}` | `{name?, color?}` |
+| `GET /api/works/{work}/tags`; `PUT`, `DELETE /api/works/{work}/tags/{tag}` | A work's tags; tag or untag it (both idempotent) |
+| `GET`, `PUT`, `DELETE /api/works/{work}/mark` | `{mark: pinned \| downplayed \| hidden, note?}`, or `null` without one |
+
+Every work card carries its `mark` and tag IDs, so graph views need no extra requests.
+
+## Lists
+
+| Route | Does |
+|---|---|
+| `GET /api/lists?work=`, `GET /api/works/{work}/lists` | Lists with node and reading-status counts |
+| `POST /api/lists` | `{name, description?}`, 201 with the list |
+| `GET`, `PATCH`, `DELETE /api/lists/{list}` | Detail (nodes in order, edges, citations among its works); patch `{name?, description?, archived?}` (`null` clears the description) |
+| `POST /api/lists/{list}/nodes` | `{kind: "work", work}` or `{kind: "topic" \| "claim", label}`, each with an optional `note` |
+| `PATCH`, `DELETE /api/lists/{list}/nodes/{node}` | `{label?, note?}`; removal closes the gap in the order |
+| `POST`, `DELETE /api/lists/{list}/edges` | `{from, to, kind}`; an edge that closes a cycle of its kind is a 409 |
+| `PUT /api/lists/{list}/order` | `{nodes: [...]}` naming every node once, or `{strategy: "year" \| "topological"}` |
+
+## Frontend
+
+Any other path serves a file from `--web` (`web/dist`), or `index.html` for the app's own
+routes. Files under `assets/` are cached for a year; an unknown `/api/` path is a JSON 404.

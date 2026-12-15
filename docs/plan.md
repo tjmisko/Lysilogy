@@ -167,3 +167,24 @@ extracted.
   citing sentences (`contexts`), `intents` (background, methodology, result) and
   `isInfluential`. The contexts could anchor mention passages by searching them in page
   text, and the intents could seed the role label. Not yet ingested.
+
+## HTTP API (2026-12-15)
+
+`lysilogy serve` (axum on Tokio) serves the routes in `docs/api.md`, designed around the
+ontology rather than the legacy JSON, so `web/src/lib/api.ts` and `types.ts` change in
+P4. Writes go through one SQLite connection and reads through four read-only ones under
+WAL, each on Tokio's blocking pool. Migration 0003 rebuilds `highlight` and `event` with
+CHECK constraints and adds list and event columns.
+
+Not served, as decided: experiments, review, grading, the provenance Sources dialog,
+open-access fetching, prominence and relevance scoring, the reading-list generator and
+model analysis. Also not ported: the reader tools panel (supercuts, saved references),
+PDF import and upload, rescanning the library from the server, library directories, and
+the "barely read papers" history view. Migration 0004 adds tags and work marks.
+
+Against the real store (142 library entries, 16,471 works): the full library list takes
+4 ms warm (64 ms cold), a work detail under 1 ms, 20 pages of words 2.5 ms (350 kB), a
+2-hop neighbourhood capped at 300 works 8 ms, a 3-hop one capped at 2,000 works 57 ms.
+200 work-detail requests from 16 clients ran at about 1,000 requests a second. pdf.js
+range requests return 206 with the asked bytes.
+

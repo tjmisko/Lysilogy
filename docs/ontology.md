@@ -100,6 +100,28 @@ cost, status); that table is also the spend ledger.
 (prerequisite, covers, subtopic), and `event` (reader history). A read, skim or glance
 judgment is an assertion on the work.
 
+`migrations/0003_reader.sql` shapes these for the HTTP API (`src/store/reader.rs`,
+`src/store/list.rs`):
+
+- A highlight has a kind (`thesis`, `definition`, `evidence`, `qualification`, `note`)
+  and covers words `start_word` through `end_word` of one page. Its passage takes its
+  text from the page and one rectangle per line from the word boxes. Deleting the last
+  highlight on a passage deletes the passage unless a citation, section or assertion
+  anchors to it.
+- A note's file is named after the copy's library path with `.md` (`NotePath`). The first
+  save or open for a work records the file in `note`, so the note stays with the work
+  when its PDF moves or a second copy arrives. A copy with no work uses the named file.
+- An event carries the browser's session ID and sequence number, unique together, so a
+  batch sent twice is recorded once; its kind is a closed vocabulary (`EventKind`). The
+  newest event with a page is the reading position in that copy.
+- A list has `updated_at` and `archived_at`; a node has a note and `added_at`; a work
+  appears in a list once. Edges of one kind must not form a cycle. Times are UTC RFC 3339
+  with milliseconds (`Timestamp`), so stored text sorts in time order.
+
+`migrations/0004_curation.sql` adds `tag` (a name unique ignoring case, a `#rrggbb`
+colour) with `work_tag`, and `work_mark` (pinned, downplayed or hidden, with a note) for
+graph views (`src/store/curation.rs`).
+
 ## Not yet in the graph
 
 Claim, Object (figure, table, equation), Institution, model-extracted Concept, and
