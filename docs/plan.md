@@ -85,8 +85,8 @@ Done when all 135 papers are ingested, the time and identification rate are meas
 and the citation graph can be queried. Check whether Semantic Scholar's citation contexts
 and intents can supply edge evidence.
 
-**P3: model fields.** Not started: needs `ANTHROPIC_API_KEY` and `OPENROUTER_API_KEY`
-(see "What remains" below). A Claude client: the PDF as a document block, cached as a prompt
+**P3: model fields.** Not started (see "What remains" below); the Anthropic and
+OpenRouter keys are read from the files the config file names. A Claude client: the PDF as a document block, cached as a prompt
 prefix, structured outputs, streaming, and the Batch API for backfills. Fields, in order:
 outline and logical units with passage anchors (for Overview), glance fields (thesis,
 type, headline result, read/skim judgment), glossary, then edge labels for edges in view.
@@ -258,10 +258,23 @@ Done by following only the README from a fresh clone, with a new data directory
   graph; plain text; an unidentified file; the history page. No console errors and no
   failed requests. Screenshots are in `~/.cache/lysilogy-rebuild/screens/e2e/`.
 
+## Configuration and carried-over fixes (2026-12-15)
+
+- Settings come from `~/.config/lysilogy/config.toml` (`src/config.rs`, example in
+  `config.example.toml`); flags override it. No environment variable is read for settings
+  (`XDG_CONFIG_HOME` and `HOME` only locate the file and expand `~`). Key files are read
+  only when needed, into a type whose `Debug` and `Display` hide the key. The OpenAlex
+  API key, when configured, is sent with each request.
+- Work kind: OpenAlex types the vocabulary lacks (`conference-paper`, `book-review`,
+  `software`, ...) were dropped, leaving 5,592 of 16,471 works with no kind; they now
+  read as `other`. Works already in the store keep no kind until ingest refreshes them.
+- The citation neighbourhood walks breadth first and the store caps it at 3 hops and
+  2,000 works whatever the caller asks.
+
 ## What remains
 
-**P3: model fields.** Blocked until `ANTHROPIC_API_KEY` and `OPENROUTER_API_KEY` are set.
-Nothing model-calling is built yet. To do:
+**P3: model fields.** The config file names the Anthropic and OpenRouter key files and
+the model budget (`[budget] max_usd`). Nothing model-calling is built yet. To do:
 - the provider interface with Anthropic Messages and OpenRouter chat completions
   implementations: PDF document blocks and prompt caching on Anthropic, page-marked text
   on OpenRouter; structured outputs, streaming, the Batch API for backfills;
