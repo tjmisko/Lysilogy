@@ -85,7 +85,8 @@ Done when all 135 papers are ingested, the time and identification rate are meas
 and the citation graph can be queried. Check whether Semantic Scholar's citation contexts
 and intents can supply edge evidence.
 
-**P3: model fields.** Not started (see "What remains" below); the Anthropic and
+**P3: model fields.** Part 1 done 2026-12-15 (results below): the providers, the ledger,
+the structure, glance and glossary tasks, and the three-model comparison. The Anthropic and
 OpenRouter keys are read from the files the config file names. A Claude client: the PDF as a document block, cached as a prompt
 prefix, structured outputs, streaming, and the Batch API for backfills. Fields, in order:
 outline and logical units with passage anchors (for Overview), glance fields (thesis,
@@ -271,20 +272,45 @@ Done by following only the README from a fresh clone, with a new data directory
 - The citation neighbourhood walks breadth first and the store caps it at 3 hops and
   2,000 works whatever the caller asks.
 
+## P3 part 1 results (2026-12-15)
+
+`lysilogy fields run` and `lysilogy fields compare` (`src/fields/`, `src/store/run.rs`,
+migration 0005, prompts in `prompts/`). Details and the side-by-side sample are in
+`docs/experiment-reports/2026-12-15-model-comparison.md`.
+
+- **Providers:** Anthropic Messages (Opus 5.5, Sonnet 5.5: adaptive thinking, effort
+  medium, structured outputs, server-side fallbacks, the PDF as a cached document block,
+  page-marked text above 300 pages or 30 MB) and OpenRouter chat completions
+  (`deepseek/deepseek-v4.1-flash-1214`; OpenRouter lists no 1217 build). Every call is in
+  `model_run` before and after it runs; a call is refused when spend plus its worst case
+  would pass `budget.max_usd`.
+- **One reply schema for all tasks**, so later tasks on a paper read it from the cache:
+  a schema per task made every task write the paper again. Opus often answers this
+  shared schema with empty fields (4 of 13 calls, and one 32,000-token runaway); a
+  one-task schema fixed glossary on 3 of 3 papers.
+- **Measured on 8 papers** (structure and glance) and 3 (glossary): headings admitted
+  98–99% for all three models; Opus $0.47 a structure call, Sonnet $0.20, DeepSeek
+  $0.003; Opus failed 3 of 10 glance calls, Sonnet none. A PDF page is about 3,000 input
+  tokens against 800 as text, so Opus with the PDF costs $0.20–0.40 a paper only up to
+  about 20 pages.
+- **Defaults** from the measurements: structure `deepseek`, glance `sonnet`, glossary
+  `sonnet`. They replace "Opus 5.5 is the default" until the sample is graded.
+- Stage spend: $9.91.
+
 ## What remains
 
-**P3: model fields.** The config file names the Anthropic and OpenRouter key files and
-the model budget (`[budget] max_usd`). Nothing model-calling is built yet. To do:
-- the provider interface with Anthropic Messages and OpenRouter chat completions
-  implementations: PDF document blocks and prompt caching on Anthropic, page-marked text
-  on OpenRouter; structured outputs, streaming, the Batch API for backfills;
-- assertions with provenance (model, prompt version, supporting passage, status) for the
-  outline and logical units (Overview), glance fields, glossary and edge labels;
+**P3: model fields, part 2.** Part 1 is done (see "P3 part 1 results"). To do:
+- grade the comparison sample in `docs/experiment-reports/2026-12-15-model-comparison.md`
+  and confirm or change the default models;
+- run structure, glance and glossary on every identified copy;
+- serve the fields: sections and model assertions in `docs/api.md`, choosing one run per
+  copy and task (the newest successful run of the configured model);
 - the frontend parts that now show "not generated yet": logical units, section focus and
   cropped reading in Overview, glance fields in Abstract, the Glossary view, model
   highlights;
-- the three-model comparison (Opus 5.5, Sonnet 5.5, DeepSeek v4.1 Flash 1217) on cost,
-  time and quality, with a graded sample. Budget: about $0.20 to $0.40 a paper on Opus.
+- edge labels for citations in view;
+- streaming and the Batch API for backfills (calls are non-streaming with a 20-minute
+  timeout; none has come near it).
 
 **P5: graph views and lists.** The routes exist (`/api/people`, `/api/venues`,
 `/api/lists`); the frontend has none of it. To do:

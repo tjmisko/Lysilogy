@@ -14,7 +14,7 @@ archived at [tjmisko/lysilogy-legacy](https://github.com/tjmisko/lysilogy-legacy
 - Poppler's `pdftotext` and `pdfinfo` on the `PATH`
 - Network access to `api.openalex.org` for the first ingest
 
-No model API key is needed yet. Model-generated fields (P3 in the plan) will read the
+Ingest and the reader need no model API key. Model fields (`lysilogy fields`) read the
 Anthropic and OpenRouter keys from the files the config names.
 
 ## Configuration
@@ -39,7 +39,7 @@ cp config.example.toml ~/.config/lysilogy/config.toml
 | `[openalex] contact_email` | Sent with each OpenAlex request; optional |
 | `[openalex] api_key_file` | A file holding an OpenAlex API key; optional |
 | `[providers.anthropic] api_key_file`, `[providers.openrouter] api_key_file` | Files holding the model API keys |
-| `[models]` | The model for each task (none yet) |
+| `[models]` | The model for each task (`structure`, `glance`, `glossary`): `opus`, `sonnet` or `deepseek` |
 | `[budget] max_usd` | The most model calls may cost over the store's lifetime; 0, the default, allows none |
 
 `library`, `data`, `notes` and `vimrc` are required. Paths may start with `~/`; other
@@ -67,6 +67,23 @@ the database asks for nothing new. A rerun with no new files takes well under a 
 only new or moved files are processed, and unidentified files are tried again from the
 cache. Without an OpenAlex API key (`[openalex] api_key_file`) each IP gets 1,000 credits a day, and a cold ingest of
 about 140 papers uses about 330 of them.
+
+## Model fields
+
+```sh
+cargo run --release -- fields run --task structure --copy 12   # one copy; repeat --copy
+cargo run --release -- fields run --task glance --all          # every identified copy
+cargo run --release -- fields compare --sample 8 >| comparison.md
+```
+
+`fields run` runs one task (`structure`, `glance` or `glossary`) with the model the
+config names for it, or `--model`. Each call is recorded in `model_run` in `graph.db`
+with its tokens and cost, and a call is refused when spend so far plus its worst-case
+cost would pass `[budget] max_usd`. A task that already succeeded on a copy with the same
+model and prompt is skipped. Headings and quotes are kept only when they are printed on
+the page the model names (or the next or previous one). `fields compare` runs structure
+and glance with all three models on a sample of papers spread by length (or the copies
+named with `--copy`) and prints the measurements and the fields side by side.
 
 ## Serve
 

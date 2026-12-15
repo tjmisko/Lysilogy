@@ -13,7 +13,7 @@ The graph stored in `.lysilogy/graph.db` (SQLite). The schema is in
 | Person: an author | `person`, `person_alias` | OpenAlex ID or ORCID |
 | Venue: journal, conference or preprint server | `venue` | OpenAlex ID or ISSN-L |
 | Topic: an OpenAlex topic | `topic` | OpenAlex ID |
-| Section: printed outline entry or logical unit of a Copy | `section` | (copy, kind, ordinal) |
+| Section: printed outline entry or logical unit of a Copy | `section` | (model run, kind, ordinal) |
 | Passage: a located span of words in a Copy | `passage` | row ID |
 | Page: a Copy's extracted text and word boxes (derived, rebuildable) | `page` | (copy, number) |
 
@@ -92,6 +92,27 @@ becomes empty, while an optional field clears when no value remains.
 
 Model runs are recorded in `model_run` (provider, model, task, prompt version, tokens,
 cost, status); that table is also the spend ledger.
+
+`migrations/0005_model_fields.sql` shapes the ledger and sections for model fields
+(`src/store/run.rs`, `src/fields/`):
+
+- A run is recorded before its call (`running`, with `estimate_usd`, a cost the call
+  cannot exceed) and after it (`succeeded` or `failed`, with tokens split into fresh
+  input, output, cache reads and cache writes, the cost, the JSON the model returned,
+  and how many headings or quotes were kept and dropped). `failure` says why a run failed:
+  `request`, `refusal`, `truncated` or `schema`. Spend is the sum of costs, counting a
+  run with no known cost at its estimate.
+- Sections are keyed by the run that wrote them, so several models' outlines of one copy
+  stand side by side. A logical unit has a title, a two-sentence summary, the question it
+  answers and a page span; an outline entry has a number, title, level and page, and its
+  parent is the unit that holds it. An outline entry's `start_passage_id` is its printed
+  heading, matched in the page text; a unit's is its first kept heading.
+- Model fields of a work have no column; every proposal is an assertion with source
+  `model`, the run, and for a quoted value the passage of the quote: `thesis`,
+  `paper_type` (survey, method, empirical, theory, dataset, position, replication,
+  resource), `headline_result`, `judgment` (a JSON object: `depth` read, skim or
+  glance, and `reason`) and `glossary_term` (a JSON object: `term` and `definition`). A
+  judgment from a model is a model judgment; the reader's own has source `user`.
 
 ## User layer
 
