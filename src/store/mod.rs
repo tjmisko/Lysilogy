@@ -7,16 +7,19 @@ use rusqlite::Connection;
 
 use crate::model::{AssertionId, PersonId, SubjectKind, VenueId, WorkId};
 
+mod copy;
 mod field;
 mod query;
 mod write;
 
+pub use copy::{CopyChange, CopyFile, FileStamp, NewCopy, PageText, PdfInfo, Stats};
 pub use field::{CitesField, Provenance, WorkField};
 pub use query::{Citation, Coauthor, Neighbour, VenueYear, WorkSummary, WorkTopic};
 pub use write::{NewPerson, NewTopic, NewVenue, NewWork, WorkIds};
 
 /// Migrations in order. The store's `user_version` is the number applied.
-const MIGRATIONS: &[&str] = &[include_str!("../../migrations/0001_graph.sql")];
+const MIGRATIONS: &[&str] =
+    &[include_str!("../../migrations/0001_graph.sql"), include_str!("../../migrations/0002_ingest.sql")];
 
 /// A kind of row a lookup can fail to find.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +77,9 @@ impl Store {
     fn init(db: Connection) -> Result<Self> {
         db.pragma_update(None, "foreign_keys", true)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
+        // In WAL mode a commit then waits for no fsync; a crash loses at most the last
+        // commits, never the database. Ingest commits many small writes.
+        db.pragma_update(None, "synchronous", "NORMAL")?;
         let mut store = Self { db };
         store.migrate()?;
         Ok(store)

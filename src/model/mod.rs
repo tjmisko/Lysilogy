@@ -47,9 +47,9 @@ pub use identifier::{
 pub use row::{
     AssertionId, CitesId, CopyId, ModelRunId, PassageId, PersonId, SectionId, TopicId, VenueId, WorkId,
 };
-pub use unit::{PageNumber, WordIndex, Year};
+pub use unit::{PageNumber, Rect, WordIndex, Year};
 pub use vocabulary::{
-    AssertionStatus, CitationRole, CopyFormat, CopyVersion, Engagement, HighlightOrigin, ListEdgeKind,
-    ListNodeKind, ModelRunStatus, ReadingStatus, SectionKind, Source, SubjectKind, Term, UnknownTerm,
-    VenueKind, WorkKind,
+    AssertionStatus, CitationRole, CopyFormat, CopyVersion, Engagement, HighlightOrigin, Identification,
+    ListEdgeKind, ListNodeKind, ModelRunStatus, ReadingStatus, SectionKind, Source, SubjectKind, Term,
+    UnknownTerm, VenueKind, WorkKind,
 };

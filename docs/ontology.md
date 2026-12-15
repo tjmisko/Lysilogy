@@ -15,6 +15,7 @@ The graph stored in `.lysilogy/graph.db` (SQLite). The schema is in
 | Topic: an OpenAlex topic | `topic` | OpenAlex ID |
 | Section: printed outline entry or logical unit of a Copy | `section` | (copy, kind, ordinal) |
 | Passage: a located span of words in a Copy | `passage` | row ID |
+| Page: a Copy's extracted text and word boxes (derived, rebuildable) | `page` | (copy, number) |
 
 A work with no external identifier is always created fresh; matching by title belongs
 to ingest, not the store. Identifiers are types (`src/model/identifier.rs`) whose parsers
@@ -46,6 +47,21 @@ one identifier fills in the others the row lacked.
 Edges are dated by the citing or published work's year, so time is a filter on queries
 rather than a separate structure. A work cannot cite itself.
 
+## Extracted pages
+
+`migrations/0002_ingest.sql` adds what ingest derives from a file. A copy records its
+file's size and modification time (an unchanged file is not hashed again), its PDF info
+dictionary, when and by which extractor version Poppler ran (or the error), and how its
+work was identified (`doi`, `arxiv`, `title_search` or `unidentified`).
+
+Each `page` row holds the page's words in Poppler's reading order: words separated by a
+space, lines by a newline, blocks by a blank line. No word holds whitespace, so the nth
+word is the nth whitespace-separated token of `text`, and its rectangle is the nth
+8-byte record of `boxes` (four little-endian u16 in sixteenths of a point). `first_word`
+is the page's first copy-wide `WordIndex`, so a passage's word range maps to text and
+rectangles without another table. `Store::page_marked_text` gives the whole copy with a
+`[page N]` line before each page.
+
 ## Vocabularies
 
 Every column with a closed set of values has a CHECK constraint and an enum in
@@ -53,7 +69,7 @@ Every column with a closed set of values has a CHECK constraint and an enum in
 venue kind (OpenAlex source types; a preprint server is a `repository`), copy format and
 version, citation role, engagement (`substantive`, `perfunctory`, `not_shown`), source,
 assertion status and subject, section kind, reading status, list node and edge kinds,
-model run status, and highlight origin. `tests/schema.rs` checks each enum against its
+model run status, highlight origin, and how a copy was identified. `tests/schema.rs` checks each enum against its
 columns.
 
 ## Fields and provenance

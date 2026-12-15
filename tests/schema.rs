@@ -3,8 +3,9 @@
 
 use lysilogy::Store;
 use lysilogy::model::{
-    AssertionStatus, CitationRole, CopyFormat, CopyVersion, Engagement, HighlightOrigin, ListEdgeKind,
-    ListNodeKind, ModelRunStatus, ReadingStatus, SectionKind, Source, SubjectKind, Term, VenueKind, WorkKind,
+    AssertionStatus, CitationRole, CopyFormat, CopyVersion, Engagement, HighlightOrigin, Identification,
+    ListEdgeKind, ListNodeKind, ModelRunStatus, ReadingStatus, SectionKind, Source, SubjectKind, Term,
+    VenueKind, WorkKind,
 };
 
 /// One row in every table that stores a vocabulary.
@@ -58,6 +59,7 @@ fn should_accept_every_term_and_refuse_others_when_written_to_its_column() {
     check::<WorkKind>(&db, "work", "kind");
     check::<CopyFormat>(&db, "copy", "format");
     check::<CopyVersion>(&db, "copy", "version");
+    check::<Identification>(&db, "copy", "identified_by");
     check::<Source>(&db, "cites", "source");
     check::<CitationRole>(&db, "cites", "role");
     check::<Engagement>(&db, "cites", "engagement");

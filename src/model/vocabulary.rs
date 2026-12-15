@@ -43,7 +43,7 @@ macro_rules! vocabulary {
 
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(self.as_str())
+                f.pad(self.as_str())
             }
         }
 
@@ -202,6 +202,18 @@ vocabulary! {
         User = "user",
         Model = "model",
     }
+
+    /// How ingest found the work a copy belongs to.
+    Identification ("identification") {
+        /// A DOI in the PDF's metadata or first pages.
+        Doi = "doi",
+        /// An arXiv ID in the PDF's metadata or first pages.
+        Arxiv = "arxiv",
+        /// An OpenAlex title search with a title from page 1.
+        TitleSearch = "title_search",
+        /// No identifier and no confident title match.
+        Unidentified = "unidentified",
+    }
 }
 
 #[cfg(test)]
@@ -232,6 +244,7 @@ mod tests {
         round_trips::<ListEdgeKind>();
         round_trips::<ModelRunStatus>();
         round_trips::<HighlightOrigin>();
+        round_trips::<Identification>();
     }
 
     #[test]

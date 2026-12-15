@@ -120,6 +120,28 @@ impl FromSql for WordIndex {
     }
 }
 
+/// A rectangle on a page in PDF points, with the origin at the top left as Poppler
+/// reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Rect {
+    pub x_min: f32,
+    pub y_min: f32,
+    pub x_max: f32,
+    pub y_max: f32,
+}
+
+impl Rect {
+    #[must_use]
+    pub fn width(self) -> f32 {
+        self.x_max - self.x_min
+    }
+
+    #[must_use]
+    pub fn height(self) -> f32 {
+        self.y_max - self.y_min
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
