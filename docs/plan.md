@@ -188,3 +188,35 @@ Against the real store (142 library entries, 16,471 works): the full library lis
 200 work-detail requests from 16 clients ran at about 1,000 requests a second. pdf.js
 range requests return 206 with the asked bytes.
 
+
+## P4 results (2026-12-15)
+
+The frontend runs on the routes in `docs/api.md`. The reader opens a copy (`#copy=N`); its
+work, highlights, note and extracted pages load from the new store.
+
+- **Home** lists all 142 library entries; unidentified files show as such.
+- **Abstract** shows the OpenAlex record (authors, venue, identifiers, topics, abstract) and
+  paged references and cited-by, opening any that are in the library. Glance fields say
+  they are not generated yet; an unidentified file says it has no record.
+- **Overview** is the page grid with highlights and sentence marking (`v`, space), under a
+  notice that logical units are not generated yet. **Glossary** shows an empty state.
+- **Text** keeps the PDF reader and its Vim search, cursor and visual modes. Their index is
+  built in the browser from `/pages`, so token `n` of a page is word `first_word + n`; `m` in
+  visual mode, or the selection menu, creates a highlight or removes the ones it overlaps.
+  `m` outside visual mode switches to the extracted plain text.
+- **Graph** (`L`) draws `/neighbourhood` on a year axis, one column per year: references
+  left of the paper, citing works right, size by citations, library works outlined. `a r c`
+  filter, `1 2` set hops, `.` recentres and `u` goes back, Enter opens a library work.
+- **History** (`g r`) pages with `before` and `before_event`; reopening goes to the newest
+  page reached.
+
+Deleted, with their tests: experiments, review, grading, the provenance Sources dialog,
+open-access fetching, prominence and relevance curation, the list generator, model
+analysis and its queue, PDF import and upload, reader tools, section focus and cropping
+(it will return with logical units), and the reading-list UI, which P5 rebuilds on the
+list routes. The legacy browser smoke scripts mocked the old routes and were removed.
+`web/src` went from about 27,000 lines to 9,200; `npm test` runs 201 unit tests.
+
+Checked in Chromium against `lysilogy serve` on a copy of the store: two papers through
+all five views, a highlight created in Text and removed from Overview, the notes panel,
+the graph at one and two hops, an unidentified file and the history page.
