@@ -326,6 +326,14 @@ impl OpenAlex {
         self.work(&id.to_string()).await
     }
 
+    /// The work with this ID asked of OpenAlex again, replacing any cached response.
+    pub async fn refetch_work(&self, id: OpenAlexWorkId) -> Result<Option<Work>> {
+        let mut url = endpoint(&["works", &id.to_string()])?;
+        url.query_pairs_mut().append_pair("select", WORK_FIELDS);
+        let Some(value) = self.fetch_to_cache(url).await? else { return Ok(None) };
+        Ok(serde_json::from_value(value).ok())
+    }
+
     async fn work(&self, key: &str) -> Result<Option<Work>> {
         let mut url = endpoint(&["works", key])?;
         url.query_pairs_mut().append_pair("select", WORK_FIELDS);
@@ -369,7 +377,6 @@ impl OpenAlex {
 
     /// The JSON at `url`, or `None` for a 404, from the cache when it has been fetched before.
     async fn get(&self, url: Url) -> Result<Option<Value>> {
-        let path = format!("{}?{}", url.path(), url.query().unwrap_or_default());
         let cached = self.cache.join(cache_name(&url));
         if let Ok(bytes) = tokio::fs::read(&cached).await
             && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
@@ -377,6 +384,13 @@ impl OpenAlex {
             self.cache_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(Some(value).filter(|value| !value.is_null()));
         }
+        self.fetch_to_cache(url).await
+    }
+
+    /// The JSON at `url` from OpenAlex, or `None` for a 404, stored in the cache.
+    async fn fetch_to_cache(&self, url: Url) -> Result<Option<Value>> {
+        let path = format!("{}?{}", url.path(), url.query().unwrap_or_default());
+        let cached = self.cache.join(cache_name(&url));
         let mut request = url;
         if let Some(contact) = &self.contact {
             request.query_pairs_mut().append_pair("mailto", contact.as_str());
@@ -464,6 +478,98 @@ impl OpenAlex {
         let mut next_turn = self.next_turn.lock().await;
         tokio::time::sleep_until(*next_turn).await;
         *next_turn = Instant::now() + MIN_INTERVAL;
+    }
+}
+
+/// A work record read back from the response cache.
+#[derive(Debug, Clone)]
+pub struct CachedWork {
+    pub work: Work,
+    /// From a single-work response, which carries the topics and the abstract; list
+    /// responses hold summaries without them.
+    pub full: bool,
+}
+
+/// What reading the whole response cache found.
+#[derive(Debug, Default)]
+pub struct CachedWorks {
+    pub files: usize,
+    /// Files with no work record: a cached 404, an autocomplete or empty list, or a file
+    /// that is not JSON.
+    pub without_works: usize,
+    pub records: usize,
+    /// One record per work, in ID order.
+    pub works: Vec<CachedWork>,
+}
+
+/// Every work in the response cache under `cache`, with no request. A work in several
+/// responses gets the newest one's record (by file modification time), with the abstract
+/// and topics of the newest single-work response when that record lacks them, so reading
+/// an unchanged cache twice gives the same records.
+pub fn cached_works(cache: &Path) -> Result<CachedWorks> {
+    let error = |source| OpenAlexError::Cache { path: cache.to_owned(), source };
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(cache).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        let path = entry.path();
+        // Staged responses end in `.part` and are not yet entries.
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+        let modified = entry.metadata().and_then(|metadata| metadata.modified());
+        files.push((modified.map_err(|source| OpenAlexError::Cache { path: path.clone(), source })?, path));
+    }
+    files.sort();
+    let mut found = CachedWorks { files: files.len(), ..CachedWorks::default() };
+    let mut newest: HashMap<OpenAlexWorkId, CachedWork> = HashMap::new();
+    for (_, path) in files {
+        let bytes = std::fs::read(&path).map_err(|source| OpenAlexError::Cache { path, source })?;
+        let records = serde_json::from_slice(&bytes).map(work_records).unwrap_or_default();
+        if records.is_empty() {
+            found.without_works += 1;
+        }
+        found.records += records.len();
+        for record in records {
+            let merged = match newest.remove(&record.work.id) {
+                Some(older) => record.fill_from(older),
+                None => record,
+            };
+            newest.insert(merged.work.id, merged);
+        }
+    }
+    found.works = newest.into_values().collect();
+    found.works.sort_by_key(|record| record.work.id);
+    Ok(found)
+}
+
+/// The work records of one cached response: a single work, or the results of a work list.
+/// Autocomplete results name works but are not work records.
+fn work_records(response: Value) -> Vec<CachedWork> {
+    let Value::Object(mut response) = response else { return Vec::new() };
+    let Some(results) = response.remove("results") else {
+        let work = serde_json::from_value(Value::Object(response)).ok();
+        return work.map(|work| CachedWork { work, full: true }).into_iter().collect();
+    };
+    let Value::Array(items) = results else { return Vec::new() };
+    items
+        .into_iter()
+        .filter(|item| item.get("entity_type").is_none())
+        .filter_map(|item| serde_json::from_value(item).ok())
+        .map(|work| CachedWork { work, full: false })
+        .collect()
+}
+
+impl CachedWork {
+    /// This newer record, with what only a single-work response carries taken from `older`
+    /// when this record lacks it.
+    fn fill_from(mut self, older: Self) -> Self {
+        if self.work.abstract_inverted_index.is_none() {
+            self.work.abstract_inverted_index = older.work.abstract_inverted_index;
+        }
+        if !self.full && older.full {
+            self.work.topics = older.work.topics;
+        }
+        Self { work: self.work, full: self.full || older.full }
     }
 }
 
@@ -606,5 +712,61 @@ mod tests {
         std::fs::write(dir.path().join(cache_name(&missing)), "null").unwrap();
         assert_eq!(client.get(missing).await.unwrap(), None);
         assert_eq!(client.usage(), Usage { cache_hits: 2, ..Usage::default() });
+    }
+
+    /// Writes `json` as the cache file `name`, modified `age` seconds after the epoch.
+    fn cache_file(dir: &Path, name: &str, json: &str, age: u64) {
+        let path = dir.join(name);
+        std::fs::write(&path, json).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(age)).unwrap();
+    }
+
+    #[test]
+    fn should_read_singles_and_work_lists_but_skip_autocomplete_and_junk_when_reading_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        cache_file(dir.path(), "a.json", r#"{"id": "W1", "display_name": "One", "type": "article"}"#, 10);
+        cache_file(dir.path(), "b.json", r#"{"results": [{"id": "W2", "type": "book"}, {"id": 7}]}"#, 10);
+        let autocomplete = r#"{"results": [{"id": "W3", "display_name": "T", "entity_type": "work"}]}"#;
+        cache_file(dir.path(), "c.json", autocomplete, 10);
+        cache_file(dir.path(), "d.json", "null", 10);
+        cache_file(dir.path(), "e.json", "{not json", 10);
+        cache_file(dir.path(), "f.json", r#"{"results": "nope"}"#, 10);
+        cache_file(dir.path(), "g.json", r#"[{"id": "W4"}]"#, 10);
+        cache_file(dir.path(), "h.json.3.part", r#"{"id": "W5"}"#, 10);
+        let found = cached_works(dir.path()).unwrap();
+        assert_eq!((found.files, found.without_works, found.records), (7, 5, 2));
+        let works: Vec<_> = found.works.iter().map(|record| (record.work.id, record.full)).collect();
+        assert_eq!(works, [(OpenAlexWorkId::new(1), true), (OpenAlexWorkId::new(2), false)]);
+        assert!(cached_works(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn should_take_the_newest_record_with_older_topics_and_abstract_when_a_work_is_cached_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let full = r#"{"id": "W1", "display_name": "Old", "cited_by_count": 5,
+            "abstract_inverted_index": {"Hi.": [0]}, "topics": [{"id": "T1", "display_name": "T"}]}"#;
+        cache_file(dir.path(), "z.json", full, 100);
+        cache_file(
+            dir.path(),
+            "a.json",
+            r#"{"results": [{"id": "W1", "display_name": "New", "cited_by_count": 9}]}"#,
+            200,
+        );
+        cache_file(
+            dir.path(),
+            "m.json",
+            r#"{"results": [{"id": "W1", "display_name": "Oldest", "cited_by_count": 1}]}"#,
+            50,
+        );
+        let found = cached_works(dir.path()).unwrap();
+        let [record] = found.works.as_slice() else { panic!("one work: {:?}", found.works) };
+        assert_eq!(record.work.title.as_deref(), Some("New"));
+        assert_eq!(record.work.cited_by_count, Some(9));
+        assert_eq!(record.work.abstract_text().as_deref(), Some("Hi."));
+        assert_eq!(record.work.topics.len(), 1);
+        assert!(record.full);
+        let again = cached_works(dir.path()).unwrap();
+        assert_eq!(again.works[0].work.cited_by_count, Some(9), "the same cache reads the same");
     }
 }

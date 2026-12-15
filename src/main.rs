@@ -9,9 +9,9 @@ use lysilogy::api::{self, Db};
 use lysilogy::config::{self, Config, KeyFile, Overrides};
 use lysilogy::fields::{self, Clients, FieldsError, ModelAlias, Outcome, Runner};
 use lysilogy::identify::Mismatch;
-use lysilogy::ingest::{self, Options, Report};
+use lysilogy::ingest::{self, Options, Replay, Report};
 use lysilogy::model::{CopyId, ProviderKind, Task, Usd};
-use lysilogy::openalex::CITING_CAP;
+use lysilogy::openalex::{CITING_CAP, OpenAlex};
 use lysilogy::store::Stats;
 
 #[derive(Parser)]
@@ -30,6 +30,13 @@ struct Cli {
 enum Command {
     /// Scan the library, extract new PDFs, and pull their works from OpenAlex.
     Ingest,
+    /// Re-derive every work's OpenAlex values from the cached responses, with no request.
+    Refresh {
+        /// First ask OpenAlex again for each library work's record, for fresh citation
+        /// counts (one free request per work, throttled; cached responses are replaced).
+        #[arg(long)]
+        fetch: bool,
+    },
     /// Count what the store holds.
     Stats,
     /// Serve the HTTP API and the built frontend.
@@ -84,6 +91,15 @@ const PARALLEL_CALLS: usize = 6;
 /// Read-only connections beside the writer.
 const READERS: usize = 4;
 
+fn ingest_options(config: Config) -> Result<Options, Box<dyn std::error::Error>> {
+    Ok(Options {
+        library: config.library,
+        cache: config.data.join("cache").join("openalex"),
+        contact: config.openalex.contact_email,
+        api_key: config.openalex.api_key_file.as_ref().map(KeyFile::read).transpose()?,
+    })
+}
+
 fn open_store(data: &std::path::Path) -> Result<Store, Box<dyn std::error::Error>> {
     std::fs::create_dir_all(data)?;
     Ok(Store::open(&data.join("graph.db"))?)
@@ -98,18 +114,27 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Command::Ingest => {
             let mut store = open_store(&config.data)?;
-            let options = Options {
-                library: config.library,
-                cache: config.data.join("cache").join("openalex"),
-                contact: config.openalex.contact_email,
-                api_key: config.openalex.api_key_file.as_ref().map(KeyFile::read).transpose()?,
-            };
+            let options = ingest_options(config)?;
             let started = Instant::now();
             let report = ingest::run(&mut store, &options).await?;
             print_report(&report);
             println!("wall time: {:.1} s", started.elapsed().as_secs_f64());
             println!();
             print_stats(&store.stats(CITING_CAP)?);
+        }
+        Command::Refresh { fetch } => {
+            let mut store = open_store(&config.data)?;
+            let options = ingest_options(config)?;
+            if fetch {
+                let client = OpenAlex::new(&options.cache, options.contact, options.api_key)?;
+                let fetched = ingest::refetch_library(&store, &client).await?;
+                let usage = client.usage();
+                println!(
+                    "refetched {fetched} library works: {} requests ({} retries), {} budget credits",
+                    usage.requests, usage.retries, usage.credits
+                );
+            }
+            print_replay(&ingest::replay(&mut store, &options.cache)?);
         }
         Command::Stats => print_stats(&open_store(&config.data)?.stats(CITING_CAP)?),
         Command::Serve => {
@@ -310,6 +335,20 @@ fn print_report(report: &Report) {
     for (phase, took) in &report.phases {
         println!("  {phase}: {:.1} s", took.as_secs_f64());
     }
+}
+
+fn print_replay(replay: &Replay) {
+    println!(
+        "replayed {} cached responses ({} without works): {} records, {} works in the graph written, \
+         {} only in the cache left out; {} rows written in {:.1} s",
+        replay.files,
+        replay.files_without_works,
+        replay.records,
+        replay.works,
+        replay.not_in_graph,
+        replay.rows_written,
+        replay.took.as_secs_f64()
+    );
 }
 
 fn print_stats(stats: &Stats) {

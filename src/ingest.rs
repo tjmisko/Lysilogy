@@ -6,7 +6,7 @@
 //! responses are cached, so retrying unidentified copies costs no requests.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use crate::extract::{EXTRACTOR_VERSION, ExtractError, extract};
 use crate::identify::{Evidence, Found, Identifiers, Mismatch, front_matter, title_key};
 use crate::library::{LibraryError, hash_file, scan};
 use crate::model::{ArxivId, Doi, Identification, LibraryPath, PageNumber, Source, WorkId};
-use crate::openalex::{OpenAlex, OpenAlexError, Usage, Work};
+use crate::openalex::{CachedWork, OpenAlex, OpenAlexError, Usage, Work, cached_works};
 use crate::store::{
     self, CopyChange, CopyFile, NewCopy, NewPerson, NewTopic, NewVenue, NewWork, PageText, Store, WorkIds,
 };
@@ -297,20 +297,7 @@ fn write_paper(
     citing: &[Work],
 ) -> store::Result<Option<WorkId>> {
     let Some(id) = write_work(store, work)? else { return Ok(None) };
-    let topics = work
-        .topics
-        .iter()
-        .filter_map(|topic| {
-            // A topic without an ID could not be matched again, so it would be added twice.
-            topic.id?;
-            let name = topic.display_name.clone()?;
-            let field = topic.field.as_ref().and_then(|field| field.display_name.clone());
-            let domain = topic.domain.as_ref().and_then(|domain| domain.display_name.clone());
-            Some((NewTopic { openalex: topic.id, name, field, domain }, topic.score.unwrap_or(0.0)))
-        })
-        .map(|(topic, score)| Ok((store.upsert_topic(&topic)?, score)))
-        .collect::<store::Result<Vec<_>>>()?;
-    store.set_topics(id, &topics)?;
+    write_topics(store, id, work)?;
     for reference in references {
         if let Some(cited) = write_work(store, reference)?
             && cited != id
@@ -326,6 +313,92 @@ fn write_paper(
         }
     }
     Ok(Some(id))
+}
+
+/// Replaces a work's topics with those of its full OpenAlex record.
+fn write_topics(store: &mut Store, id: WorkId, work: &Work) -> store::Result<()> {
+    let topics = work
+        .topics
+        .iter()
+        .filter_map(|topic| {
+            // A topic without an ID could not be matched again, so it would be added twice.
+            topic.id?;
+            let name = topic.display_name.clone()?;
+            let field = topic.field.as_ref().and_then(|field| field.display_name.clone());
+            let domain = topic.domain.as_ref().and_then(|domain| domain.display_name.clone());
+            Some((NewTopic { openalex: topic.id, name, field, domain }, topic.score.unwrap_or(0.0)))
+        })
+        .map(|(topic, score)| Ok((store.upsert_topic(&topic)?, score)))
+        .collect::<store::Result<Vec<_>>>()?;
+    store.set_topics(id, &topics)
+}
+
+/// What re-deriving the graph from the cached OpenAlex responses did.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Replay {
+    pub files: usize,
+    /// Cached 404s, autocomplete and empty lists, and files that are not JSON.
+    pub files_without_works: usize,
+    pub records: usize,
+    /// Works the graph holds, each written once from its newest record.
+    pub works: usize,
+    /// Works only in the cache, such as candidates identification refused; left out.
+    pub not_in_graph: usize,
+    pub rows_written: u64,
+    pub took: Duration,
+}
+
+/// Re-derives the OpenAlex values of every work the graph holds from the response cache
+/// under `cache`, with no request: each work with its venue and authors, and its topics
+/// when a single-work response holds it, through the code ingest writes with. Only works
+/// already in the graph are written, since which works belong there is ingest's decision.
+///
+/// Each work is written once from one record, and an assertion that repeats its source's
+/// newest value records nothing, so replaying an unchanged cache again writes no rows. A
+/// user's value still outranks OpenAlex's, and a rejected value is not revived.
+pub fn replay(store: &mut Store, cache: &Path) -> Result<Replay, IngestError> {
+    let started = Instant::now();
+    if !cache.is_dir() {
+        return Ok(Replay::default());
+    }
+    let cached = cached_works(cache)?;
+    let in_graph = store.openalex_works()?;
+    let rows_before = store.rows_written()?;
+    let mut replay = Replay {
+        files: cached.files,
+        files_without_works: cached.without_works,
+        records: cached.records,
+        ..Replay::default()
+    };
+    for CachedWork { work, full } in &cached.works {
+        if !in_graph.contains(&work.id) {
+            replay.not_in_graph += 1;
+            continue;
+        }
+        let Some(id) = write_work(store, work)? else { continue };
+        if *full {
+            write_topics(store, id, work)?;
+        }
+        replay.works += 1;
+    }
+    replay.rows_written = store.rows_written()? - rows_before;
+    replay.took = started.elapsed();
+    Ok(replay)
+}
+
+/// Asks OpenAlex again for the record of every work with a copy in the library, replacing
+/// its cached response, so a replay after it carries fresh citation counts. Returns how
+/// many records OpenAlex returned.
+pub async fn refetch_library(store: &Store, client: &OpenAlex) -> Result<usize, IngestError> {
+    let ids = store.library_openalex_works()?;
+    let mut fetched = 0;
+    for (done, id) in ids.iter().enumerate() {
+        eprintln!("[{}/{}] {id}", done + 1, ids.len());
+        if client.refetch_work(*id).await?.is_some() {
+            fetched += 1;
+        }
+    }
+    Ok(fetched)
 }
 
 /// Writes a work with its venue and authors. Identifiers that point at different rows
@@ -394,8 +467,9 @@ fn write_work(store: &mut Store, work: &Work) -> store::Result<Option<WorkId>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::WorkKind;
+    use crate::model::{WorkKind, Year};
     use crate::openalex::CITING_CAP;
+    use crate::store::WorkField;
 
     fn work(json: serde_json::Value) -> Work {
         serde_json::from_value(json).unwrap()
@@ -515,5 +589,96 @@ mod tests {
         let found = printed_identifiers(&[page], [Some("doi:10.5555/meta"), None]);
         let dois: Vec<&str> = found.dois.iter().map(Doi::as_str).collect();
         assert_eq!(dois, ["10.5555/meta", "10.5555/page.one"]);
+    }
+
+    /// A response cache holding each `(file, json, age)`.
+    fn cache(files: &[(&str, serde_json::Value, u64)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, json, age) in files {
+            let path = dir.path().join(name);
+            std::fs::write(&path, json.to_string()).unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(*age)).unwrap();
+        }
+        dir
+    }
+
+    fn graph_work(store: &mut Store, openalex: &str, title: &str) -> WorkId {
+        let ids = WorkIds { openalex: Some(openalex.parse().unwrap()), ..WorkIds::default() };
+        store
+            .upsert_work(&NewWork { ids, title: title.into(), ..NewWork::default() }, Source::OpenAlex)
+            .unwrap()
+    }
+
+    fn full_record() -> serde_json::Value {
+        serde_json::json!({"id": "W1", "display_name": "Paper", "type": "conference-paper",
+            "publication_year": 2021, "cited_by_count": 4,
+            "primary_location": {"source": {"id": "S1", "display_name": "NeurIPS", "type": "conference"}},
+            "authorships": [{"author": {"id": "A1", "display_name": "Ann"}}],
+            "topics": [{"id": "T1", "display_name": "Topic", "score": 0.5}]})
+    }
+
+    #[test]
+    fn should_write_kinds_venue_authors_and_topics_of_works_in_the_graph_when_replaying() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = graph_work(&mut store, "W1", "Paper");
+        let summaries = serde_json::json!({"results": [
+            {"id": "W2", "display_name": "Elsewhere", "type": "software"},
+            {"id": "W1", "display_name": "Paper", "type": "conference-paper", "publication_year": 2021,
+             "primary_location": {"source": {"id": "S1", "display_name": "NeurIPS"}}, "cited_by_count": 6,
+             "authorships": [{"author": {"id": "A1", "display_name": "Ann"}}]}]});
+        let dir = cache(&[("full.json", full_record(), 10), ("list.json", summaries, 20)]);
+        let replay = replay(&mut store, dir.path()).unwrap();
+        assert_eq!((replay.files, replay.records, replay.works, replay.not_in_graph), (2, 3, 1, 1));
+        assert!(replay.rows_written > 0);
+        let detail = store.work_detail(id).unwrap();
+        assert_eq!(detail.kind, Some(WorkKind::ConferencePaper));
+        assert_eq!(detail.cited_by_count, Some(6), "the newest record's count");
+        assert_eq!(detail.year.map(|year| year.0), Some(2021));
+        assert_eq!(detail.venue.map(|venue| venue.name).as_deref(), Some("NeurIPS"));
+        assert_eq!(detail.authors.len(), 1);
+        assert_eq!(detail.topics.len(), 1, "topics come from the older single-work response");
+        assert!(store.openalex_works().unwrap().len() == 1, "a work only in the cache is not added");
+    }
+
+    #[test]
+    fn should_write_no_rows_when_replaying_an_unchanged_cache_a_second_time() {
+        let mut store = Store::open_in_memory().unwrap();
+        graph_work(&mut store, "W1", "Paper");
+        graph_work(&mut store, "W3", "Cited");
+        let older = serde_json::json!({"results": [{"id": "W1", "display_name": "Paper", "cited_by_count": 1},
+            {"id": "W3", "display_name": "Cited", "type": "brand-new-type", "doi": "10.1/x",
+             "authorships": [{"author": {"id": "A1", "display_name": "Ann", "orcid": "0000-0002-1825-0097"}},
+                             {"author": {"id": "A1", "display_name": "Ann"}}]}]});
+        let dir = cache(&[("a.json", older, 5), ("b.json", full_record(), 10)]);
+        assert!(replay(&mut store, dir.path()).unwrap().rows_written > 0);
+        let second = replay(&mut store, dir.path()).unwrap();
+        assert_eq!((second.works, second.rows_written), (2, 0));
+    }
+
+    #[test]
+    fn should_keep_a_user_value_and_a_rejection_when_replaying() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = graph_work(&mut store, "W1", "Paper");
+        store.assert_work_field(id, &WorkField::Kind(WorkKind::Article), Source::User.into()).unwrap();
+        let dir = cache(&[("full.json", full_record(), 10)]);
+        replay(&mut store, dir.path()).unwrap();
+        let year =
+            store.assert_work_field(id, &WorkField::Year(Year(2021)), Source::OpenAlex.into()).unwrap();
+        store.reject_assertion(year).unwrap();
+        replay(&mut store, dir.path()).unwrap();
+        let detail = store.work_detail(id).unwrap();
+        assert_eq!(detail.kind, Some(WorkKind::Article), "the user's kind outranks OpenAlex's");
+        assert_eq!(detail.year, None, "the rejected year is not revived");
+        assert_eq!(replay(&mut store, dir.path()).unwrap().rows_written, 0);
+    }
+
+    #[test]
+    fn should_write_nothing_when_the_cache_directory_is_missing() {
+        let mut store = Store::open_in_memory().unwrap();
+        graph_work(&mut store, "W1", "Paper");
+        let dir = tempfile::tempdir().unwrap();
+        let replay = replay(&mut store, &dir.path().join("cache")).unwrap();
+        assert_eq!((replay.files, replay.works, replay.rows_written), (0, 0, 0));
     }
 }

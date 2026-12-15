@@ -3,8 +3,8 @@
 use std::str::FromStr;
 
 use lysilogy::model::{
-    AssertionId, CitationRole, Doi, Engagement, ModelRunId, PassageId, PersonId, Source, VenueId, WorkId,
-    WorkKind, Year,
+    AssertionId, CitationRole, Doi, Engagement, ModelRunId, PassageId, PersonId, Source, VenueId, VenueKind,
+    WorkId, WorkKind, Year,
 };
 use lysilogy::store::{
     CitesField, MAX_HOPS, MAX_NEIGHBOURS, NewPerson, NewTopic, NewVenue, NewWork, Provenance, Record,
@@ -816,4 +816,25 @@ fn should_add_an_assertion_when_a_source_returns_to_an_earlier_value() {
     let years: i64 =
         raw.query_row("SELECT COUNT(*) FROM assertion WHERE field = 'year'", [], |row| row.get(0)).unwrap();
     assert_eq!(years, 3);
+}
+
+#[test]
+fn should_fill_a_venues_missing_kind_and_publisher_but_keep_stored_ones_when_seen_again() {
+    let mut store = store();
+    let bare = NewVenue { openalex: Some(id("S1")), name: "NeurIPS".into(), ..NewVenue::default() };
+    let venue = store.upsert_venue(&bare).unwrap();
+    let rows = store.rows_written().unwrap();
+    assert_eq!(store.upsert_venue(&bare).unwrap(), venue);
+    assert_eq!(store.rows_written().unwrap(), rows, "nothing new writes nothing");
+    let described = NewVenue {
+        kind: Some(VenueKind::Conference),
+        publisher: Some("NeurIPS Foundation".into()),
+        ..bare.clone()
+    };
+    store.upsert_venue(&described).unwrap();
+    let other = NewVenue { kind: Some(VenueKind::Journal), publisher: Some("Other".into()), ..bare };
+    store.upsert_venue(&other).unwrap();
+    let stored = store.venue(venue).unwrap();
+    assert_eq!(stored.kind, Some(VenueKind::Conference));
+    assert_eq!(stored.publisher.as_deref(), Some("NeurIPS Foundation"));
 }

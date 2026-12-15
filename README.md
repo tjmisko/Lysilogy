@@ -68,6 +68,17 @@ only new or moved files are processed, and unidentified files are tried again fr
 cache. Without an OpenAlex API key (`[openalex] api_key_file`) each IP gets 1,000 credits a day, and a cold ingest of
 about 140 papers uses about 330 of them.
 
+```sh
+cargo run --release -- refresh           # re-derive every work from the cached responses
+cargo run --release -- refresh --fetch   # first ask OpenAlex again for each library work
+```
+
+The cached responses are the source of every OpenAlex value in the graph. `refresh` writes
+each work the graph holds again from its newest cached record (kind, year, venue, authors,
+topics, citation count), with no request; a value you set or rejected stays as it is, and a
+second refresh writes nothing. `--fetch` first refetches the records of the works in your
+library (one free request each), for fresh citation counts.
+
 ## Model fields
 
 ```sh

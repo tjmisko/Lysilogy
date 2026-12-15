@@ -1,6 +1,6 @@
 //! Writing nodes and edges into the graph.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::types::FromSql;
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
@@ -90,7 +90,8 @@ impl Store {
         let id = if let Some(id) = matched {
             tx.execute(
                 "UPDATE work SET openalex_id = COALESCE(openalex_id, ?2), doi = COALESCE(doi, ?3), \
-                 arxiv_id = COALESCE(arxiv_id, ?4) WHERE id = ?1",
+                 arxiv_id = COALESCE(arxiv_id, ?4) WHERE id = ?1 AND (openalex_id IS NULL AND ?2 IS NOT NULL \
+                 OR doi IS NULL AND ?3 IS NOT NULL OR arxiv_id IS NULL AND ?4 IS NOT NULL)",
                 params![id, openalex, doi, arxiv],
             )?;
             id
@@ -122,7 +123,7 @@ impl Store {
         let id = if let Some(id) = existing {
             tx.execute(
                 "UPDATE person SET openalex_id = COALESCE(openalex_id, ?2), orcid = COALESCE(orcid, ?3) \
-                 WHERE id = ?1",
+                 WHERE id = ?1 AND (openalex_id IS NULL AND ?2 IS NOT NULL OR orcid IS NULL AND ?3 IS NOT NULL)",
                 params![id, openalex, orcid],
             )?;
             id
@@ -141,7 +142,8 @@ impl Store {
         Ok(id)
     }
 
-    /// Finds the venue by OpenAlex ID or ISSN-L, filling in the one it lacked, or creates it.
+    /// Finds the venue by OpenAlex ID or ISSN-L, filling in the identifier, kind and
+    /// publisher it lacked, or creates it.
     pub fn upsert_venue(&mut self, venue: &NewVenue) -> Result<VenueId> {
         let NewVenue { openalex, issn_l, name, kind, publisher } = venue;
         let tx = self.db.transaction()?;
@@ -153,9 +155,11 @@ impl Store {
         )?;
         let id = if let Some(id) = existing {
             tx.execute(
-                "UPDATE venue SET openalex_id = COALESCE(openalex_id, ?2), issn_l = COALESCE(issn_l, ?3) \
-                 WHERE id = ?1",
-                params![id, openalex, issn_l],
+                "UPDATE venue SET openalex_id = COALESCE(openalex_id, ?2), issn_l = COALESCE(issn_l, ?3), \
+                 kind = COALESCE(kind, ?4), publisher = COALESCE(publisher, ?5) \
+                 WHERE id = ?1 AND (openalex_id IS NULL AND ?2 IS NOT NULL OR issn_l IS NULL AND ?3 IS NOT NULL \
+                 OR kind IS NULL AND ?4 IS NOT NULL OR publisher IS NULL AND ?5 IS NOT NULL)",
+                params![id, openalex, issn_l, kind, publisher],
             )?;
             id
         } else {
@@ -187,11 +191,20 @@ impl Store {
     }
 
     /// Replaces a work's author list. A person listed twice keeps their first position.
+    /// An unchanged list writes nothing.
     pub fn set_authors(&mut self, work: WorkId, authors: &[PersonId]) -> Result<()> {
-        let tx = self.db.transaction()?;
-        tx.execute("DELETE FROM authorship WHERE work_id = ?1", [work])?;
         let mut seen = HashSet::new();
-        for (position, person) in authors.iter().filter(|p| seen.insert(**p)).enumerate() {
+        let authors: Vec<PersonId> = authors.iter().copied().filter(|person| seen.insert(*person)).collect();
+        let tx = self.db.transaction()?;
+        let stored = tx
+            .prepare("SELECT person_id FROM authorship WHERE work_id = ?1 ORDER BY position")?
+            .query_map([work], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<PersonId>>>()?;
+        if stored == authors {
+            return Ok(());
+        }
+        tx.execute("DELETE FROM authorship WHERE work_id = ?1", [work])?;
+        for (position, person) in authors.iter().enumerate() {
             tx.execute(
                 "INSERT INTO authorship (work_id, position, person_id) VALUES (?1, ?2, ?3)",
                 params![work, position as i64, person],
@@ -201,11 +214,20 @@ impl Store {
         Ok(())
     }
 
-    /// Replaces a work's topics, each with OpenAlex's score.
+    /// Replaces a work's topics, each with OpenAlex's score; a topic listed twice keeps
+    /// its last score. An unchanged set writes nothing.
     pub fn set_topics(&mut self, work: WorkId, topics: &[(TopicId, f64)]) -> Result<()> {
+        let topics: BTreeMap<TopicId, f64> = topics.iter().copied().collect();
         let tx = self.db.transaction()?;
+        let stored = tx
+            .prepare("SELECT topic_id, score FROM work_topic WHERE work_id = ?1")?
+            .query_map([work], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<BTreeMap<TopicId, f64>>>()?;
+        if stored == topics {
+            return Ok(());
+        }
         tx.execute("DELETE FROM work_topic WHERE work_id = ?1", [work])?;
-        for (topic, score) in topics {
+        for (topic, score) in &topics {
             tx.execute(
                 "INSERT OR REPLACE INTO work_topic (work_id, topic_id, score) VALUES (?1, ?2, ?3)",
                 params![work, topic, score],
@@ -213,6 +235,29 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// The OpenAlex IDs of every work in the graph.
+    pub fn openalex_works(&self) -> Result<HashSet<OpenAlexWorkId>> {
+        let mut statement = self.db.prepare("SELECT openalex_id FROM work WHERE openalex_id IS NOT NULL")?;
+        let ids = statement.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// The OpenAlex IDs of works with a copy in the library, in ID order.
+    pub fn library_openalex_works(&self) -> Result<Vec<OpenAlexWorkId>> {
+        let mut statement = self.db.prepare(
+            "SELECT DISTINCT work.openalex_id FROM work JOIN copy ON copy.work_id = work.id \
+             WHERE work.openalex_id IS NOT NULL ORDER BY work.id",
+        )?;
+        let ids = statement.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// Rows inserted, updated or deleted through this connection since it opened.
+    pub fn rows_written(&self) -> Result<u64> {
+        let rows: i64 = self.db.query_row("SELECT total_changes()", [], |row| row.get(0))?;
+        Ok(rows as u64)
     }
 
     /// Adds a citation edge, or returns the existing one.
