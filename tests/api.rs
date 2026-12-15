@@ -711,6 +711,13 @@ async fn should_record_beacon_events_once_and_group_history_by_session() {
     assert_eq!(sessions[0]["session"], "tab-a", "10:05Z is newer than 11:00+01:00");
     assert_eq!(sessions[0]["started_at"], "2026-12-15T10:00:00.000Z");
     assert_eq!(sessions[0]["events"][0]["kind"], "page_reached");
+    assert_eq!(
+        (sessions[0]["events"][1]["work"].as_i64(), sessions[0]["events"][1]["work_title"].as_str()),
+        (Some(f.attention.0), Some("Attention Is All You Need")),
+        "an event naming only a copy is recorded under the copy's work"
+    );
+    let by_title = get(&f.app, "/api/history?q=attention").await.json();
+    assert_eq!(by_title["sessions"][0]["events"].as_array().map(Vec::len), Some(2));
     let only_search = get(&f.app, "/api/history?kinds=search_run").await.json();
     assert_eq!(only_search["sessions"][0]["session"], "tab-b");
     let limited = get(&f.app, "/api/history?limit=1").await.json();

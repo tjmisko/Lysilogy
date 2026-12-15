@@ -412,14 +412,16 @@ impl Store {
     }
 
     /// Records events in one transaction; an event whose session and sequence number
-    /// were already recorded is counted as a duplicate.
+    /// were already recorded is counted as a duplicate. An event that names a copy but
+    /// no existing work is recorded under the copy's work.
     pub fn record_events(&mut self, events: &[NewEvent]) -> Result<EventsRecorded> {
         let tx = self.db.transaction()?;
         let mut recorded = EventsRecorded { accepted: 0, duplicates: 0 };
         {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO event (at, session, client_seq, kind, work_id, copy_id, list_id, page, dwell_ms, payload) \
-                 VALUES (?1, ?2, ?3, ?4, (SELECT id FROM work WHERE id = ?5), (SELECT id FROM copy WHERE id = ?6), \
+                 VALUES (?1, ?2, ?3, ?4, COALESCE((SELECT id FROM work WHERE id = ?5), \
+                 (SELECT work_id FROM copy WHERE id = ?6)), (SELECT id FROM copy WHERE id = ?6), \
                  (SELECT id FROM list WHERE id = ?7), ?8, ?9, ?10) ON CONFLICT (session, client_seq) DO NOTHING",
             )?;
             for event in events {

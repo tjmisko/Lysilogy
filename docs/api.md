@@ -59,7 +59,7 @@ served only if they resolve inside `--library`.
 
 | Route | Does |
 |---|---|
-| `POST /api/history/events` | `{events: [{at, session, client_seq, kind, work?, copy?, list?, page?, dwell_ms?, payload?}]}`, at most 500; JSON whatever the content type, for `sendBeacon`. A `work`, `copy` or `list` that no longer exists is recorded as `null`. Returns `{accepted, duplicates}` |
+| `POST /api/history/events` | `{events: [{at, session, client_seq, kind, work?, copy?, list?, page?, dwell_ms?, payload?}]}`, at most 500; JSON whatever the content type, for `sendBeacon`. A `work`, `copy` or `list` that no longer exists is recorded as `null`; an event with a `copy` and no `work` is recorded under the copy's work. Returns `{accepted, duplicates}` |
 | `GET /api/history?before=&before_event=&kinds=a,b&q=&limit=` | Events newest first grouped by session; pass `next_before` and `next_before_event` back as `before` and `before_event` to continue |
 | `GET /api/works/{work}/history` | First and last seen, opens, dwell time, position |
 | `GET /api/history/inspected?limit=` | Works inspected in graph views, most recent first, with counts |
