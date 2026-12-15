@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Build the current checkout and restart the live server on it.
+#
+# The live server runs from a copy in target/serve/ (binary, built frontend and config),
+# so rebuilding the repo never changes the running app by accident. Run this after any
+# change you want live, and always after a migration: the old binary refuses a store
+# whose schema is newer than it knows.
+set -euo pipefail
+
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+serve="$repo/target/serve"
+config="${XDG_CONFIG_HOME:-$HOME/.config}/lysilogy/config.toml"
+
+cd "$repo"
+cargo build --release
+(cd web && npm run build)
+
+mkdir -p "$serve"
+cp target/release/lysilogy "$serve/lysilogy.new"
+mv -f "$serve/lysilogy.new" "$serve/lysilogy"
+rm -rf "$serve/web.new"
+cp -r web/dist "$serve/web.new"
+rm -rf "$serve/web"
+mv "$serve/web.new" "$serve/web"
+# The commodore sandbox cannot read ~/.config, so the server reads a copy.
+cp "$config" "$serve/config.toml"
+
+if commodore task list 2>/dev/null | grep -q ' lysilogy-serve '; then
+    commodore task restart lysilogy-serve
+else
+    commodore task start --name lysilogy-serve --port 7319 --restart on-failure --keep --ttl 720h \
+        -- "$serve/lysilogy" serve --config "$serve/config.toml" --web "$serve/web"
+fi
+
+for _ in $(seq 20); do
+    if curl -fsS -o /dev/null http://127.0.0.1:7319/ 2>/dev/null; then
+        echo "lysilogy is live at http://127.0.0.1:7319"
+        exit 0
+    fi
+    sleep 0.5
+done
+echo "lysilogy did not answer on 7319; see: commodore task logs lysilogy-serve" >&2
+exit 1

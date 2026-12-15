@@ -36,4 +36,6 @@ cargo clippy --all-targets
 cd web && npm ci && npm run build
 ```
 
-When changing non-Rust files that the server serves, rebuild `web/` (`npm run build`).
+The live server (commodore task `lysilogy-serve`, 127.0.0.1:7319) runs from a copy in
+`target/serve/`. Run `scripts/deploy` to put a change live, and always after a migration:
+the old binary refuses a store whose schema is newer than it knows.
