@@ -93,6 +93,7 @@ fn store_status(error: &store::Error) -> (StatusCode, &'static str) {
         Error::ListNameTaken(_) => (StatusCode::CONFLICT, "list_exists"),
         Error::TagNameTaken(_) => (StatusCode::CONFLICT, "tag_exists"),
         Error::WorkAlreadyInList { .. } => (StatusCode::CONFLICT, "item_exists"),
+        Error::ListEdgeNotFound { .. } => (StatusCode::NOT_FOUND, "list_edge_not_found"),
         Error::EdgeCycle(_) => (StatusCode::CONFLICT, "edge_cycle"),
         Error::SelfCitation(_) => (StatusCode::UNPROCESSABLE_ENTITY, "self_citation"),
         Error::PassageOutsidePage { .. } => (StatusCode::UNPROCESSABLE_ENTITY, "passage_outside_page"),

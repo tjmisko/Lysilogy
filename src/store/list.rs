@@ -452,7 +452,7 @@ impl Store {
             params![list, edge.from, edge.to, edge.kind],
         )?;
         if removed == 0 {
-            return Err(Error::NotFound { record: Record::ListNode, id: edge.from.0 });
+            return Err(Error::ListEdgeNotFound { list, from: edge.from, to: edge.to, kind: edge.kind });
         }
         touch(&self.db, list)
     }

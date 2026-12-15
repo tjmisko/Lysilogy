@@ -964,6 +964,8 @@ async fn should_refuse_list_changes_that_break_its_rules() {
     let foreign = format!("/api/lists/{}/nodes/{}", other["list"]["id"], node["id"]);
     assert_error(&delete(&f.app, &foreign).await, StatusCode::NOT_FOUND, "list_node_not_found");
     let edge = json!({"from": node["id"], "to": node["id"], "kind": "covers"});
+    let absent = with_json(&f.app, Method::DELETE, &format!("/api/lists/{list}/edges"), &edge).await;
+    assert_error(&absent, StatusCode::NOT_FOUND, "list_edge_not_found");
     for method in [Method::POST, Method::DELETE] {
         let missing = with_json(&f.app, method, "/api/lists/999/edges", &edge).await;
         assert_error(&missing, StatusCode::NOT_FOUND, "list_not_found");

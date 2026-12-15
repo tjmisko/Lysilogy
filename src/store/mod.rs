@@ -6,7 +6,7 @@ use std::path::Path;
 use rusqlite::Connection;
 
 use crate::model::{
-    AssertionId, CopyId, ListId, ListNodeId, PersonId, SubjectKind, VenueId, WordIndex, WorkId,
+    AssertionId, CopyId, ListEdgeKind, ListId, ListNodeId, PersonId, SubjectKind, VenueId, WordIndex, WorkId,
 };
 
 mod browse;
@@ -118,6 +118,8 @@ pub enum Error {
     WorkAlreadyInList { list: ListId, work: WorkId },
     #[error("list node {0} stands for a work, whose title is its label")]
     WorkNodeLabel(ListNodeId),
+    #[error("list {list} has no {kind} edge from node {from} to node {to}")]
+    ListEdgeNotFound { list: ListId, from: ListNodeId, to: ListNodeId, kind: ListEdgeKind },
     #[error("the edge would close a cycle through nodes {}", join_ids(.0))]
     EdgeCycle(Vec<ListNodeId>),
     #[error("the order must name each node of list {0} exactly once")]
