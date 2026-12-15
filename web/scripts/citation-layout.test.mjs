@@ -32,6 +32,17 @@ test('should keep the centre and the matching side when filtering', () => {
   assert.equal(filterNodes(nodes, 'all').length, 5);
 });
 
+test('should drop works marked hidden but keep the centre when filtering', () => {
+  const data = neighbourhood();
+  data.start = card(1, 2010, 50, { mark: 'hidden' });
+  data.works[0] = card(2, 1990, 500, { mark: 'hidden' });
+  data.works[1] = card(3, 2015, 5, { mark: 'downplayed' });
+  const nodes = graphNodes(data);
+  assert.deepEqual(filterNodes(nodes, 'all').map((node) => node.id), [1, 3, 4, 5]);
+  assert.deepEqual(filterNodes(nodes, 'references').map((node) => node.id), [1, 4]);
+  assert.equal(nodes.find((node) => node.id === 3).mark, 'downplayed');
+});
+
 test('should order nodes by year, undated first, then by citations', () => {
   const nodes = graphNodes({ start: card(1, 2000, 1), works: [card(2, null, 9), card(3, 2000, 50), card(4, 1999)], edges: [], truncated: false });
   assert.deepEqual(readingOrder(nodes).map((node) => node.id), [2, 4, 3, 1]);

@@ -78,12 +78,15 @@ export function CitationGraph({ work, papers, keyboardEnabled, onOpenCopy }: Cit
   const byId = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
   const active = selected === null ? undefined : byId.get(selected);
   const labels = useMemo(() => {
-    // Priority: the selected work, the centre, library works, then the most cited.
+    // Priority: the selected work, the centre, pinned works, library works, then the most cited.
+    // A downplayed work is labelled only when selected.
+    const rest = nodes.filter((node) => node.id !== selected && node.role !== "center");
     const ranked = [
       ...nodes.filter((node) => node.id === selected),
       ...nodes.filter((node) => node.role === "center" && node.id !== selected),
-      ...nodes.filter((node) => node.inLibrary && node.role !== "center" && node.id !== selected),
-      ...[...nodes].filter((node) => !node.inLibrary && node.role !== "center" && node.id !== selected)
+      ...rest.filter((node) => node.mark === "pinned"),
+      ...rest.filter((node) => node.inLibrary && node.mark === null),
+      ...rest.filter((node) => !node.inLibrary && node.mark === null)
         .sort((a, b) => (b.citedBy ?? 0) - (a.citedBy ?? 0)).slice(0, LABELS),
     ];
     return placeLabels(ranked.map((node) => ({
@@ -144,6 +147,7 @@ export function CitationGraph({ work, papers, keyboardEnabled, onOpenCopy }: Cit
       references: all.filter((node) => node.role === "reference" || node.role === "both").length,
       citing: all.filter((node) => node.role === "citing" || node.role === "both").length,
       library: all.filter((node) => node.inLibrary && node.role !== "center").length,
+      hidden: all.filter((node) => node.mark === "hidden" && node.role !== "center").length,
     };
   }, [load]);
   const centerTitle = load.state === "ready" ? load.neighbourhood.start.title : "";
@@ -156,6 +160,7 @@ export function CitationGraph({ work, papers, keyboardEnabled, onOpenCopy }: Cit
         <h2>{centerTitle}</h2>
         {load.state === "ready" && <p className="citation-graph-counts">
           {counts.references} references · {counts.citing} citing works in the graph · {counts.library} in your library
+          {counts.hidden > 0 && ` · ${counts.hidden} hidden`}
           {load.neighbourhood.truncated && <span className="citation-graph-truncated"> · showing the nearest {LIMIT[hops]}</span>}
         </p>}
       </div>
@@ -201,6 +206,7 @@ export function CitationGraph({ work, papers, keyboardEnabled, onOpenCopy }: Cit
               const place = layout.placements.get(node.id);
               if (place === undefined) return null;
               return <circle key={node.id} data-work={node.id} data-role={node.role}
+                data-mark={node.mark ?? undefined}
                 className={`${node.inLibrary ? "is-local" : ""} ${node.id === selected ? "is-active" : ""}`}
                 cx={place.x} cy={place.y} r={node.role === "center" ? place.r + 3 : place.r}
                 onClick={() => setSelected(node.id)} onDoubleClick={() => open(node)}>
@@ -229,6 +235,7 @@ export function CitationGraph({ work, papers, keyboardEnabled, onOpenCopy }: Cit
             {active.card.venue !== null && <div><dt>Venue</dt><dd>{active.card.venue.name}</dd></div>}
             <div><dt>Cited by</dt><dd>{active.citedBy?.toLocaleString() ?? "Unknown"}</dd></div>
             {active.hops > 1 && <div><dt>Distance</dt><dd>{active.hops} citations</dd></div>}
+            {active.mark !== null && <div><dt>Marked</dt><dd>{active.mark}</dd></div>}
           </dl>
           <div className="citation-graph-actions">
             {activePaper !== undefined && <button type="button" onClick={() => onOpenCopy(activePaper.copy.id)}>Open paper <kbd>↵</kbd></button>}

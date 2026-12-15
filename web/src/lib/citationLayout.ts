@@ -1,7 +1,7 @@
 // Where the graph overlay draws each work: across by year, stacked within a year by how often
 // the work is cited, the most cited nearest the middle line. Pure, so Node tests drive it.
 
-import type { NeighbourCard, Neighbourhood, WorkId } from "../types";
+import type { NeighbourCard, Neighbourhood, WorkId, WorkMark } from "../types";
 
 /** How a work relates to the work at the centre of the graph. */
 export type GraphRole = "center" | "reference" | "citing" | "both" | "distant";
@@ -13,6 +13,8 @@ export type GraphNode = {
   year: number | null;
   citedBy: number | null;
   inLibrary: boolean;
+  /** How the reader asked for the work to be shown. */
+  mark: WorkMark | null;
   role: GraphRole;
   hops: number;
   card: NeighbourCard;
@@ -39,16 +41,17 @@ export function graphNodes(neighbourhood: Neighbourhood): GraphNode[] {
     const role: GraphRole = card.id === center ? "center"
       : cites.has(card.id) && citedBy.has(card.id) ? "both"
         : cites.has(card.id) ? "reference" : citedBy.has(card.id) ? "citing" : "distant";
-    return { id: card.id, title: card.title, year: card.year, citedBy: card.cited_by_count, inLibrary: card.in_library, role, hops: card.hops, card };
+    return { id: card.id, title: card.title, year: card.year, citedBy: card.cited_by_count, inLibrary: card.in_library, mark: card.mark, role, hops: card.hops, card };
   };
   return [node({ ...neighbourhood.start, hops: 0 }), ...neighbourhood.works.filter((card) => card.id !== center).map(node)];
 }
 
-/** The nodes a filter keeps; the centre always stays. */
+/** The nodes a filter keeps, without works marked hidden; the centre always stays. */
 export function filterNodes(nodes: readonly GraphNode[], filter: GraphFilter): GraphNode[] {
-  if (filter === "all") return [...nodes];
+  const shown = nodes.filter((node) => node.role === "center" || node.mark !== "hidden");
+  if (filter === "all") return shown;
   const keep: ReadonlySet<GraphRole> = filter === "references" ? new Set(["center", "reference", "both"]) : new Set(["center", "citing", "both"]);
-  return nodes.filter((node) => keep.has(node.role));
+  return shown.filter((node) => keep.has(node.role));
 }
 
 /** A node's radius: the square root of its citations, between 3 and 11. */
