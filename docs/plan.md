@@ -85,7 +85,7 @@ Done when all 135 papers are ingested, the time and identification rate are meas
 and the citation graph can be queried. Check whether Semantic Scholar's citation contexts
 and intents can supply edge evidence.
 
-**P3: model fields.** Part 1 done 2026-12-15 (results below): the providers, the ledger,
+**P3: model fields.** Done 2026-12-15 except grading (results below): the providers, the ledger,
 the structure, glance and glossary tasks, and the three-model comparison. The Anthropic and
 OpenRouter keys are read from the files the config file names. A Claude client: the PDF as a document block, cached as a prompt
 prefix, structured outputs, streaming, and the Batch API for backfills. Fields, in order:
@@ -297,20 +297,54 @@ migration 0005, prompts in `prompts/`). Details and the side-by-side sample are 
   `sonnet`. They replace "Opus 5.5 is the default" until the sample is graded.
 - Stage spend: $9.91.
 
+## P3 part 2 results (2026-12-15)
+
+`lysilogy fields backfill` (`src/fields/batch.rs`, migration 0006), the fields route
+(`src/api/fields.rs`, `Store::copy_fields`) and the frontend views. Measured on the real
+store; ledger rows 114 to 459.
+
+- **Coverage:** of 127 identified, extracted copies, 126 have logical units and an outline
+  (DeepSeek), 126 have glance fields and 127 a glossary (Sonnet). Copy 66 (Harrison 2018, a
+  journal reprint) fails structure twice and glance once: the model gives roman numerals
+  with empty titles and printed page numbers (96) past the PDF's 33 pages, so admission
+  refuses both. The 14 unidentified files have no fields.
+- **Batches:** Sonnet glance and glossary went through the Message Batches API: 243
+  requests in 7 batches (each under 200 MB of PDFs), all ended within 3 minutes of
+  sending; the whole backfill took 179 s wall. Batches refuse server-side fallbacks, so a
+  batched refusal fails without one; none occurred. Cache reads were 44% of glance input
+  and 50% of glossary input, since a paper's two requests often shared the cache in a batch.
+  DeepSeek structure ran directly, 6 at a time: 82 calls in 714 s.
+- **Cost:** this stage spent $14.58 (lifetime $24.66 of the $75 budget). With the default
+  models a paper costs about $0.11: structure $0.005, glance $0.053, glossary $0.052 at
+  batch prices. Failed runs cost $1.42, mostly glossaries.
+- **Admission:** structure kept 2,401 of 2,475 headings (97.0%); glance kept the headline
+  quote in 104 of 117 runs (88.9%), and a run whose quote is not verbatim shows no headline;
+  glossary kept 1,764 of 1,851 first-use quotes (95.3%).
+- **Glossary cap:** Sonnet returned exactly 16 terms in 18 of 145 glossary calls, even when
+  told a sixteenth discards the reply. The prompt now asks for 12 or fewer; the 16 reruns all
+  kept within the 15-term cap.
+- **Frontend:** checked with Playwright against `lysilogy serve` on 127.0.0.1:7320 for RT-2
+  (copy 21), The Procedure Fetish (8) and Globalization and gender equality (63), and the
+  unidentified Brown and Misko (23): Abstract glance card with its quote opening the page,
+  Overview units on the grid and the unit index, the outline toggle, section focus from a
+  heading and a unit card with `]` and Esc, the reader stopping at a unit's last page, and the
+  Glossary with first-use links. No console errors. Screenshots are in
+  `~/.cache/lysilogy-rebuild/screens/p3/`.
+
 ## What remains
 
-**P3: model fields, part 2.** Part 1 is done (see "P3 part 1 results"). To do:
+**P3: model fields.** Parts 1 and 2 are done. To do:
 - grade the comparison sample in `docs/experiment-reports/2026-12-15-model-comparison.md`
   and confirm or change the default models;
-- run structure, glance and glossary on every identified copy;
-- serve the fields: sections and model assertions in `docs/api.md`, choosing one run per
-  copy and task (the newest successful run of the configured model);
-- the frontend parts that now show "not generated yet": logical units, section focus and
-  cropped reading in Overview, glance fields in Abstract, the Glossary view, model
-  highlights;
-- edge labels for citations in view;
-- streaming and the Batch API for backfills (calls are non-streaming with a 20-minute
-  timeout; none has come near it).
+- model highlights (glance and glossary quotes drawn as highlights) and edge labels for
+  citations in view;
+- cropping a focused unit to its first and last heading (section focus shows whole pages;
+  the old crop code is in commit e4e1499, `lib/sectionCrop.ts`);
+- streaming (calls are non-streaming with a 20-minute timeout; none has come near it);
+- runs left `running` by an interrupted direct call still count at their estimate; nothing
+  settles them;
+- a request made from the app runs in the server process and is forgotten when the server
+  stops (its runs stay in the ledger).
 
 **P5: graph views and lists.** The routes exist (`/api/people`, `/api/venues`,
 `/api/lists`); the frontend has none of it. To do:

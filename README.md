@@ -71,10 +71,16 @@ about 140 papers uses about 330 of them.
 ## Model fields
 
 ```sh
+cargo run --release -- fields backfill                         # every task on every identified copy
 cargo run --release -- fields run --task structure --copy 12   # one copy; repeat --copy
 cargo run --release -- fields run --task glance --all          # every identified copy
 cargo run --release -- fields compare --sample 8 >| comparison.md
 ```
+
+`fields backfill` runs structure, glance and glossary with the models the config names:
+OpenRouter models directly, Anthropic models through the Message Batches API at half
+price. It first collects any batch an earlier run left waiting, so an interrupted backfill
+is resumed by running it again, and it lists the tasks the budget could not cover.
 
 `fields run` runs one task (`structure`, `glance` or `glossary`) with the model the
 config names for it, or `--model`. Each call is recorded in `model_run` in `graph.db`
@@ -96,7 +102,8 @@ Then open the `bind` address, <http://127.0.0.1:7319> by default. `serve` answer
 HTTP API in [docs/api.md](docs/api.md) from `graph.db` in the data directory and serves the
 built frontend from `web` (without a build it serves the API alone and says so). Notes are
 Markdown files in `notes`, named after each PDF, edited with the `vimrc` configuration.
-Press `?` in the app for the key map.
+Press `?` in the app for the key map. With provider keys and a budget configured, `F` in
+Abstract, Overview or Glossary asks the server to run the model tasks a paper lacks.
 
 ## Development
 

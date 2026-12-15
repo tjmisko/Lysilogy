@@ -114,6 +114,12 @@ cost, status); that table is also the spend ledger.
   glance, and `reason`) and `glossary_term` (a JSON object: `term` and `definition`). A
   judgment from a model is a model judgment; the reader's own has source `user`.
 
+`migrations/0006_batches.sql` adds `model_run.batch_id`: a run sent through Anthropic's
+Message Batches API records its batch once the API accepts it. `lysilogy fields backfill`
+collects every batch that still has running runs before sending more, so a batch outlives
+the process that sent it. A request that errored, expired or was canceled in a batch fails
+with cost 0, as the API bills it nothing.
+
 ## User layer
 
 `highlight` (on a passage), `note` (a work's Markdown file in `Notes/`), `reading_state`

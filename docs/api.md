@@ -13,10 +13,11 @@ does not parse (`invalid_path`, `invalid_query`, `invalid_body`), 404 for a miss
 (`work_not_found`, `copy_not_found`, ...) or file (`file_missing`), 409 for a conflict
 (`list_exists`, `item_exists`, `edge_cycle` with a `cycle` array, `notes_conflict`), 422
 for a request the graph refuses (`passage_outside_page`, `empty_name`, `order_mismatch`,
-`constraint_violation`). Unknown query fields and body fields are refused.
+`constraint_violation`, `not_extracted`), and 503 `fields_unavailable` when model calls
+are not configured. Unknown query fields and body fields are refused.
 
-Model fields (outline, glance fields, glossary, edge labels) are not served yet; they are
-absent from responses, not empty.
+Model fields are served per copy (see "Model fields" below). Edge labels are not served
+yet.
 
 ## Library and graph
 
@@ -48,6 +49,37 @@ absent from responses, not empty.
 | `GET /api/notes/vimrc` | `{path, text, exists}` of the configured Vimrc, uncached |
 | `GET /api/copies/{copy}/position` | The newest page reached, or `null` |
 | `PUT /api/works/{work}/reading-state` | `{status: unread \| reading \| read}` |
+
+## Model fields
+
+| Route | Does |
+|---|---|
+| `GET /api/copies/{copy}/fields` | The copy's model fields and runs (below) |
+| `POST /api/copies/{copy}/fields` | Queues the configured tasks for the copy in the server process: 202 `{state: "running"}`. A task that already succeeded with its model and prompt is skipped; a copy with no work gets structure only. 503 `fields_unavailable` when no provider key file or budget is configured, 422 `not_extracted` for a copy with no pages. Asking again while a request runs returns the same 202 |
+
+`GET` returns `{copy, work, tasks, sections, glance, glossary, request}`:
+
+- `tasks`: for `structure`, `glance` and `glossary` in that order, `{task, latest, shown}`.
+  `latest` is the newest run of any status (`id`, `model`, `status` running, succeeded or
+  failed, `failure` request, refusal, truncated or schema, `error`, `started_at`,
+  `finished_at`, `usage`, `cost`, `admitted`, `dropped`, `batch`), or `null`. `shown` is the
+  run whose fields are served.
+- The run shown for a task is the newest successful run of the model the config names for
+  it, else the newest successful run of any model. `sections`, `glance` and `glossary` are
+  each `{run, model, items}` from that run, or `null` when no run succeeded.
+- `sections.items`: logical units first, then outline entries, each in order:
+  `{id, kind: unit | outline, ordinal, parent, level, number, title, summary, question,
+  page_start, page_end, anchor}`. An outline entry's `parent` is the unit holding it; its
+  `anchor` is its printed heading, and a unit's anchor is its first kept heading.
+- `glance.items` and `glossary.items`: `{assertion, field, value, anchor}` with `field`
+  `thesis`, `paper_type`, `headline_result`, `judgment` (`value` `{depth, reason}`) or
+  `glossary_term` (`value` `{term, definition}`). A headline result and a glossary term are
+  kept only when their quote was found on the page; the quote is the `anchor`. Rejected
+  assertions are left out.
+- An `anchor` is `{page, start_word, end_word, text}`, copy-wide word indices as in `/pages`.
+- `request`: the last request made through `POST` since the server started,
+  `{state: running | done}` or `{state: failed, error}` (for example over budget, or a key
+  file the server cannot read), or `null`.
 
 A copy's note is the one recorded for its work, else the file's path with `.md`; if
 another work already holds that name, the copy's ID is added (`Paper (copy 12).md`).
