@@ -7,12 +7,15 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use lysilogy::Store;
 use lysilogy::api::{self, Config, Db};
+use lysilogy::config::Models;
+use lysilogy::fields::ModelAlias;
 use lysilogy::model::{
-    ContentHash, CopyFormat, CopyId, Identification, LibraryPath, PageNumber, PersonId, Rect, Source,
-    VenueId, WorkId, Year,
+    ContentHash, CopyFormat, CopyId, Identification, LibraryPath, ModelRunId, PageNumber, PersonId,
+    ProviderKind, Rect, Source, Task, Usd, VenueId, WorkId, Year,
 };
 use lysilogy::store::{
-    FileStamp, NewCopy, NewPerson, NewTopic, NewVenue, NewWork, PageText, PdfInfo, WorkIds,
+    FileStamp, ModelField, NewCopy, NewOutline, NewPerson, NewRun, NewTopic, NewUnit, NewVenue, NewWork,
+    PageSpan, PageText, PdfInfo, PromptVersion, RunEnd, RunWrites, WorkIds,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -138,6 +141,8 @@ fn fixture() -> Fixture {
         notes: notes.path().join("Notes"),
         vimrc: notes.path().join(".vimrc"),
         web: Some(web.path().to_owned()),
+        models: Models::default(),
+        field_runs: None,
     };
     let app = api::router(Db::single(store), config);
     Fixture {
@@ -560,6 +565,8 @@ fn notes_app(store: Store) -> (Router, TempDir) {
         notes: dir.path().join("Notes"),
         vimrc: dir.path().join(".vimrc"),
         web: None,
+        models: Models::default(),
+        field_runs: None,
     };
     (api::router(Db::single(store), config), dir)
 }
@@ -1009,4 +1016,134 @@ async fn should_serve_assets_and_fall_back_to_the_app_shell_for_client_routes() 
     assert_eq!(script.headers[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
     assert_eq!(script.body.as_ref(), b"console.log(1)");
     assert_error(&get(&f.app, "/api").await, StatusCode::NOT_FOUND, "no_route");
+}
+
+// Model fields
+
+fn finish(store: &mut Store, copy: CopyId, task: Task, model: &str, writes: &RunWrites) -> ModelRunId {
+    let version = PromptVersion::of(&["test"]);
+    let new = NewRun {
+        provider: ProviderKind::Anthropic,
+        model,
+        task,
+        prompt_version: &version,
+        copy,
+        estimate: Usd::try_from(0.1).unwrap(),
+    };
+    let run = store.begin_run(&new, Usd::try_from(10.0).unwrap()).unwrap();
+    let end =
+        RunEnd { usage: None, cost: Some(Usd::ZERO), failure: None, output: None, admitted: 1, dropped: 0 };
+    store.finish_run(run, &end, Some(writes)).unwrap();
+    run
+}
+
+fn structure(title: &str) -> RunWrites {
+    let span = PageSpan { page: PageNumber::new(2).unwrap(), first_word: 1, last_word: 2 };
+    RunWrites::Structure {
+        outline: vec![NewOutline {
+            number: Some("1".into()),
+            title: "Two".into(),
+            level: 1,
+            anchor: span,
+            unit: Some(0),
+        }],
+        units: vec![NewUnit {
+            title: title.into(),
+            summary: "One. Two.".into(),
+            question: "Why?".into(),
+            page_start: PageNumber::new(1).unwrap(),
+            page_end: PageNumber::new(2).unwrap(),
+        }],
+    }
+}
+
+/// A store with one identified two-page copy, and a router that prefers DeepSeek for
+/// structure and runs no models.
+fn fields_fixture() -> (Store, CopyId, WorkId) {
+    let mut store = Store::open_in_memory().unwrap();
+    let work = work(&mut store, "W1", "Attention Is All You Need", 2017, None);
+    let copy = add_copy(&mut store, 1, "Ada - Attention.pdf");
+    let pages = [page(1, "Hello world\nsecond line"), page(2, "Page two words here")];
+    let info = PdfInfo { page_count: 2, ..PdfInfo::default() };
+    store.save_extraction(copy, 1, &info, &pages).unwrap();
+    store.set_identification(copy, Identification::Doi, Some(work)).unwrap();
+    (store, copy, work)
+}
+
+fn fields_app(store: Store) -> Router {
+    let models = Models { structure: Some(ModelAlias::Deepseek), ..Models::default() };
+    let config = Config {
+        library: std::path::PathBuf::from("/nonexistent"),
+        notes: std::path::PathBuf::from("/nonexistent"),
+        vimrc: std::path::PathBuf::from("/nonexistent"),
+        web: None,
+        models,
+        field_runs: None,
+    };
+    api::router(Db::single(store), config)
+}
+
+#[tokio::test]
+async fn should_report_no_fields_and_no_runs_when_no_model_has_run_on_the_copy() {
+    let (store, copy, work) = fields_fixture();
+    let app = fields_app(store);
+    let fields = get(&app, &format!("/api/copies/{copy}/fields")).await.json();
+    assert_eq!((fields["copy"].clone(), fields["work"].clone()), (json!(copy.0), json!(work.0)));
+    for absent in ["sections", "glance", "glossary", "request"] {
+        assert!(fields[absent].is_null(), "{absent}");
+    }
+    let tasks: Vec<_> = fields["tasks"].as_array().unwrap().iter().map(|task| task["task"].clone()).collect();
+    assert_eq!(tasks, [json!("structure"), json!("glance"), json!("glossary")]);
+    assert!(fields["tasks"][0]["latest"].is_null());
+    assert_error(&get(&app, "/api/copies/999/fields").await, StatusCode::NOT_FOUND, "copy_not_found");
+    assert_error(&get(&app, "/api/copies/x/fields").await, StatusCode::BAD_REQUEST, "invalid_path");
+}
+
+#[tokio::test]
+async fn should_show_the_configured_models_run_with_anchors_when_several_models_ran() {
+    let (mut store, copy, work) = fields_fixture();
+    let preferred =
+        finish(&mut store, copy, Task::Structure, "deepseek/deepseek-v4.1-flash-1214", &structure("Kept"));
+    finish(&mut store, copy, Task::Structure, "claude-opus-5-5", &structure("Newer but not preferred"));
+    let span = PageSpan { page: PageNumber::new(1).unwrap(), first_word: 0, last_word: 1 };
+    let glance = RunWrites::Fields {
+        work,
+        fields: vec![
+            (ModelField::Thesis("Attention suffices.".into()), None),
+            (ModelField::HeadlineResult("It wins.".into()), Some(span)),
+        ],
+    };
+    let glance_run = finish(&mut store, copy, Task::Glance, "claude-sonnet-5-5", &glance);
+    let app = fields_app(store);
+    let fields = get(&app, &format!("/api/copies/{copy}/fields")).await.json();
+    let sections = &fields["sections"];
+    assert_eq!(sections["run"], preferred.0);
+    assert_eq!(sections["items"][0]["kind"], "unit");
+    assert_eq!(sections["items"][0]["title"], "Kept");
+    let heading = &sections["items"][1];
+    assert_eq!(
+        (heading["kind"].clone(), heading["parent"].clone()),
+        (json!("outline"), sections["items"][0]["id"].clone())
+    );
+    assert_eq!(heading["anchor"], json!({"page": 2, "start_word": 5, "end_word": 6, "text": "two words"}));
+    assert_eq!(sections["items"][0]["anchor"], heading["anchor"], "a unit starts at its first heading");
+    assert_eq!(fields["tasks"][0]["latest"]["model"], "claude-opus-5-5", "the newest run is reported");
+    assert_eq!(fields["tasks"][0]["shown"], preferred.0);
+    assert_eq!(fields["glance"]["run"], glance_run.0, "no preferred run, so the newest success");
+    let items = &fields["glance"]["items"];
+    assert_eq!(
+        (items[0]["field"].clone(), items[0]["value"].clone()),
+        (json!("thesis"), json!("Attention suffices."))
+    );
+    assert!(items[0]["anchor"].is_null());
+    assert_eq!(items[1]["anchor"]["text"], "Hello world");
+}
+
+#[tokio::test]
+async fn should_refuse_a_fields_request_when_no_model_is_configured() {
+    let (store, copy, _) = fields_fixture();
+    let app = fields_app(store);
+    let reply =
+        send(&app, Request::post(format!("/api/copies/{copy}/fields")).body(Body::empty()).unwrap()).await;
+    assert_error(&reply, StatusCode::SERVICE_UNAVAILABLE, "fields_unavailable");
 }

@@ -4,6 +4,7 @@
 use std::fmt::Write;
 
 use rusqlite::{OptionalExtension, Transaction, params};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::field::{ModelField, Provenance, assert_model_in};
@@ -11,12 +12,13 @@ use super::reader::{PageSpan, insert_passage};
 use super::{Error, Record, Result, Store};
 use crate::model::{
     AssertionId, CopyId, ModelRunId, ModelRunStatus, PageNumber, ProviderKind, RunFailure, SectionId,
-    SectionKind, Source, Task, Timestamp, Usd, WorkId,
+    SectionKind, Source, Task, Timestamp, Usd, WordIndex, WorkId,
 };
 
 /// The first 12 hex digits of a SHA-256 over a task's prompts and schema, so a run
 /// records exactly which instructions produced it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
 pub struct PromptVersion(String);
 
 impl PromptVersion {
@@ -47,6 +49,38 @@ impl rusqlite::types::FromSql for PromptVersion {
     }
 }
 
+/// A Message Batches ID as Anthropic returns it (`msgbatch_...`). Only ASCII letters,
+/// digits and underscores, so it can go in a URL path as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub struct BatchId(String);
+
+impl BatchId {
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        let valid =
+            !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        valid.then(|| Self(id.to_owned()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for BatchId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl rusqlite::types::FromSql for BatchId {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        Self::parse(value.as_str()?).ok_or(rusqlite::types::FromSqlError::InvalidType)
+    }
+}
+
 /// A run about to start.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewRun<'a> {
@@ -60,7 +94,7 @@ pub struct NewRun<'a> {
 }
 
 /// Tokens a provider billed for one call.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Usage {
     /// Input read fresh, not from or into the cache.
     pub input_tokens: u64,
@@ -118,7 +152,7 @@ pub enum RunWrites {
 }
 
 /// One row of the ledger.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RunRecord {
     pub id: ModelRunId,
     pub copy: CopyId,
@@ -135,6 +169,8 @@ pub struct RunRecord {
     pub cost: Option<Usd>,
     pub admitted: u32,
     pub dropped: u32,
+    /// The batch the run was sent in, when it went through the Message Batches API.
+    pub batch: Option<BatchId>,
 }
 
 impl RunRecord {
@@ -146,17 +182,39 @@ impl RunRecord {
     }
 }
 
+/// Where a heading or quote sits in the copy: copy-wide words `start_word` through
+/// `end_word` of one page, and their text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Anchor {
+    pub page: PageNumber,
+    pub start_word: WordIndex,
+    pub end_word: WordIndex,
+    pub text: String,
+}
+
+/// Reads an anchor from four columns starting at `at`: page, start, end and text.
+fn anchor(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<Anchor>> {
+    let Some(page) = row.get(at)? else { return Ok(None) };
+    Ok(Some(Anchor {
+        page,
+        start_word: row.get(at + 1)?,
+        end_word: row.get(at + 2)?,
+        text: row.get(at + 3)?,
+    }))
+}
+
 /// A model field as a run asserted it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RunField {
     pub assertion: AssertionId,
+    #[serde(flatten)]
     pub field: ModelField,
-    /// The text of the passage that supports it.
-    pub passage: Option<String>,
+    /// The passage that supports it.
+    pub anchor: Option<Anchor>,
 }
 
 /// A section as a run wrote it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RunSection {
     pub id: SectionId,
     pub kind: SectionKind,
@@ -169,11 +227,42 @@ pub struct RunSection {
     pub question: Option<String>,
     pub page_start: Option<PageNumber>,
     pub page_end: Option<PageNumber>,
+    /// An outline entry's printed heading; a unit's first kept heading.
+    pub anchor: Option<Anchor>,
+}
+
+/// The fields one run wrote, as the reader is shown them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Shown<T> {
+    pub run: ModelRunId,
+    pub model: String,
+    pub items: Vec<T>,
+}
+
+/// A task's newest run on a copy, and the run whose fields are shown.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TaskRuns {
+    pub task: Task,
+    pub latest: Option<RunRecord>,
+    pub shown: Option<ModelRunId>,
+}
+
+/// A copy's model fields: for each task, the newest successful run of the preferred
+/// model, else the newest successful run of any model.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CopyFields {
+    pub copy: CopyId,
+    pub work: Option<WorkId>,
+    pub tasks: Vec<TaskRuns>,
+    /// Logical units first, then outline entries, each in order.
+    pub sections: Option<Shown<RunSection>>,
+    pub glance: Option<Shown<RunField>>,
+    pub glossary: Option<Shown<RunField>>,
 }
 
 const RUN_COLUMNS: &str = "id, subject_id, provider, model, task, prompt_version, status, failure, error, \
      started_at, finished_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, \
-     admitted, dropped";
+     admitted, dropped, batch_id";
 
 fn run_record(row: &rusqlite::Row) -> rusqlite::Result<RunRecord> {
     let tokens =
@@ -200,6 +289,7 @@ fn run_record(row: &rusqlite::Row) -> rusqlite::Result<RunRecord> {
         cost: cost.and_then(|cost| Usd::try_from(cost).ok()),
         admitted: row.get::<_, Option<u32>>(16)?.unwrap_or(0),
         dropped: row.get::<_, Option<u32>>(17)?.unwrap_or(0),
+        batch: row.get(18)?,
     })
 }
 
@@ -290,6 +380,74 @@ impl Store {
         Ok(())
     }
 
+    /// The model fields of `copy`; `preferred` names the model ID wanted for a task.
+    pub fn copy_fields(&self, copy: CopyId, preferred: impl Fn(Task) -> &'static str) -> Result<CopyFields> {
+        let card = self.copy_card(copy)?;
+        let mut fields = CopyFields {
+            copy,
+            work: card.work,
+            tasks: Vec::new(),
+            sections: None,
+            glance: None,
+            glossary: None,
+        };
+        for task in [Task::Structure, Task::Glance, Task::Glossary] {
+            let runs = self.runs(Some(copy), Some(task))?;
+            let succeeded = |run: &&RunRecord| run.status == ModelRunStatus::Succeeded;
+            let shown = runs
+                .iter()
+                .filter(succeeded)
+                .find(|run| run.model == preferred(task))
+                .or_else(|| runs.iter().find(succeeded));
+            if let Some(run) = shown {
+                let (id, model) = (run.id, run.model.clone());
+                match task {
+                    Task::Structure => {
+                        fields.sections = Some(Shown { run: id, model, items: self.run_sections(id)? });
+                    }
+                    Task::Glance => {
+                        fields.glance = Some(Shown { run: id, model, items: self.run_fields(id)? });
+                    }
+                    Task::Glossary => {
+                        fields.glossary = Some(Shown { run: id, model, items: self.run_fields(id)? });
+                    }
+                }
+            }
+            let shown = shown.map(|run| run.id);
+            fields.tasks.push(TaskRuns { task, latest: runs.into_iter().next(), shown });
+        }
+        Ok(fields)
+    }
+
+    /// Marks runs as sent in `batch`.
+    pub fn set_run_batch(&mut self, runs: &[ModelRunId], batch: &BatchId) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for run in runs {
+            tx.execute("UPDATE model_run SET batch_id = ?2 WHERE id = ?1", params![run, batch.as_str()])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Batches with runs still waiting for their results, oldest first.
+    pub fn pending_batches(&self) -> Result<Vec<BatchId>> {
+        let mut statement = self.db.prepare_cached(
+            "SELECT batch_id FROM model_run WHERE batch_id IS NOT NULL AND status = 'running' \
+             GROUP BY batch_id ORDER BY MIN(id)",
+        )?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The runs of `batch` still waiting for their results.
+    pub fn batch_runs(&self, batch: &BatchId) -> Result<Vec<RunRecord>> {
+        let mut statement = self.db.prepare_cached(&format!(
+            "SELECT {RUN_COLUMNS} FROM model_run WHERE batch_id = ?1 AND status = 'running' ORDER BY id"
+        ))?;
+        let rows = statement.query_map([batch.as_str()], run_record)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Extracted copies that belong to a work, with their page counts, by ID.
     pub fn identified_copies(&self) -> Result<Vec<(CopyId, u32)>> {
         let mut statement = self.db.prepare_cached(
@@ -313,8 +471,10 @@ impl Store {
     /// The sections a run wrote, units first, each kind in order.
     pub fn run_sections(&self, run: ModelRunId) -> Result<Vec<RunSection>> {
         let mut statement = self.db.prepare_cached(
-            "SELECT id, kind, ordinal, parent_id, level, number, title, summary, question, page_start, page_end \
-             FROM section WHERE run_id = ?1 ORDER BY kind = 'outline', ordinal",
+            "SELECT s.id, s.kind, s.ordinal, s.parent_id, s.level, s.number, s.title, s.summary, s.question, \
+             s.page_start, s.page_end, p.page, p.start_word, p.end_word, p.text FROM section s \
+             LEFT JOIN passage p ON p.id = s.start_passage_id WHERE s.run_id = ?1 \
+             ORDER BY s.kind = 'outline', s.ordinal",
         )?;
         let rows = statement.query_map([run], |row| {
             Ok(RunSection {
@@ -329,6 +489,7 @@ impl Store {
                 question: row.get(8)?,
                 page_start: row.get(9)?,
                 page_end: row.get(10)?,
+                anchor: anchor(row, 11)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -337,17 +498,18 @@ impl Store {
     /// The model fields a run asserted, with the text of each supporting passage.
     pub fn run_fields(&self, run: ModelRunId) -> Result<Vec<RunField>> {
         let mut statement = self.db.prepare_cached(
-            "SELECT a.id, a.field, a.value, p.text FROM assertion a LEFT JOIN passage p ON p.id = a.passage_id \
-             WHERE a.run_id = ?1 ORDER BY a.id",
+            "SELECT a.id, a.field, a.value, p.page, p.start_word, p.end_word, p.text FROM assertion a \
+             LEFT JOIN passage p ON p.id = a.passage_id WHERE a.run_id = ?1 AND a.status != 'rejected' \
+             ORDER BY a.id",
         )?;
         let rows = statement.query_map([run], |row| {
-            Ok((row.get(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get(3)?))
+            Ok((row.get(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, anchor(row, 3)?))
         })?;
         let mut fields = Vec::new();
         for row in rows {
-            let (assertion, name, value, passage) = row?;
+            let (assertion, name, value, anchor) = row?;
             if let Some(field) = ModelField::parse(&name, &value) {
-                fields.push(RunField { assertion, field, passage });
+                fields.push(RunField { assertion, field, anchor });
             }
         }
         Ok(fields)

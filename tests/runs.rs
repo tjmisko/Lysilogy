@@ -7,8 +7,8 @@ use lysilogy::model::{
     ReadingDepth, Rect, RunFailure, SectionKind, Source, Task, Usd, WorkId,
 };
 use lysilogy::store::{
-    Error, FileStamp, ModelField, NewCopy, NewRun, NewWork, PageText, PdfInfo, PromptVersion, RunEnd,
-    RunWrites, Usage, WorkIds,
+    BatchId, Error, FileStamp, ModelField, NewCopy, NewRun, NewWork, PageText, PdfInfo, PromptVersion,
+    RunEnd, RunWrites, Usage, WorkIds,
 };
 
 const PAGE_ONE: &str = "Sparse Models\nAbstract\nWe show that sparse models generalize better than dense ones.\n1 Introduction\nText.";
@@ -178,13 +178,15 @@ fn should_assert_model_fields_with_their_passages_and_reject_them_when_a_glance_
     store.finish_run(run, &ended(Some(0.02), None), Some(&kept.writes)).unwrap();
     let fields = store.run_fields(run).unwrap();
     assert_eq!(fields.len(), 4);
-    assert_eq!((&fields[0].field, &fields[0].passage), (&ModelField::Thesis("Sparse wins.".into()), &None));
+    assert_eq!((&fields[0].field, &fields[0].anchor), (&ModelField::Thesis("Sparse wins.".into()), &None));
     assert_eq!(fields[1].field, ModelField::PaperType(PaperType::Empirical));
     assert_eq!(
         fields[2].field,
         ModelField::Judgment { depth: ReadingDepth::Read, reason: "Short and central.".into() }
     );
-    assert_eq!(fields[3].passage.as_deref(), Some("sparse models generalize better than dense ones."));
+    let quote = fields[3].anchor.as_ref().unwrap();
+    assert_eq!(quote.text, "sparse models generalize better than dense ones.");
+    assert_eq!((quote.page.get(), quote.start_word.0, quote.end_word.0), (1, 6, 12));
     // A model field has no column, so rejecting it changes no other value.
     let RunWrites::Fields { .. } = kept.writes else { panic!("field writes") };
     let title_before = store.work(work).unwrap().title;
@@ -204,4 +206,40 @@ fn should_write_nothing_but_the_ledger_when_a_run_fails() {
     assert_eq!(record.cost, Some(usd(0.03)), "a failed call is still billed");
     assert!(record.wall_seconds().is_some());
     assert!(store.finish_run(lysilogy::model::ModelRunId(99), &ended(None, None), None).is_err());
+}
+
+#[test]
+fn should_list_a_batch_until_each_of_its_runs_finishes_when_runs_are_sent_in_a_batch() {
+    let (mut store, copy, _) = paper();
+    let version = PromptVersion::of(&["glance"]);
+    let first = store.begin_run(&new_run(copy, &version, Task::Glance, 0.1), usd(1.0)).unwrap();
+    let second = store.begin_run(&new_run(copy, &version, Task::Glossary, 0.1), usd(1.0)).unwrap();
+    let alone = store.begin_run(&new_run(copy, &version, Task::Structure, 0.1), usd(1.0)).unwrap();
+    let batch = BatchId::parse("msgbatch_01abc").unwrap();
+    store.set_run_batch(&[first, second], &batch).unwrap();
+    assert_eq!(
+        store.pending_batches().unwrap(),
+        std::slice::from_ref(&batch),
+        "a run outside a batch is not listed"
+    );
+    let waiting: Vec<_> = store.batch_runs(&batch).unwrap().into_iter().map(|run| run.id).collect();
+    assert_eq!(waiting, [first, second]);
+    store.finish_run(first, &ended(Some(0.01), None), None).unwrap();
+    assert_eq!(store.batch_runs(&batch).unwrap().len(), 1);
+    store.finish_run(second, &ended(None, Some(RunFailure::Request)), None).unwrap();
+    assert!(store.pending_batches().unwrap().is_empty());
+    let records = store.runs(Some(copy), None).unwrap();
+    assert_eq!(records.iter().filter(|run| run.batch.as_ref() == Some(&batch)).count(), 2);
+    assert!(records.iter().any(|run| run.id == alone && run.batch.is_none()));
+}
+
+#[test]
+fn should_refuse_a_batch_id_when_it_could_change_the_url() {
+    for bad in ["", "msgbatch/../x", "msgbatch?x=1", "msg batch", "批"] {
+        assert_eq!(BatchId::parse(bad), None, "{bad}");
+    }
+    assert_eq!(
+        BatchId::parse("msgbatch_01HkcTjaV5uDC8jWR4ZsDV8d").unwrap().as_str(),
+        "msgbatch_01HkcTjaV5uDC8jWR4ZsDV8d"
+    );
 }

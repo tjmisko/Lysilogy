@@ -16,6 +16,7 @@ mod browse;
 mod curation;
 mod db;
 mod error;
+mod fields;
 mod files;
 mod lists;
 mod notes;
@@ -23,6 +24,7 @@ mod reader;
 
 pub use db::Db;
 pub use error::ApiError;
+pub use fields::FieldRuns;
 pub use files::{ByteRange, RangeRequest, parse_range};
 pub use notes::{NoteDocument, NotesDir, NotesError};
 
@@ -36,6 +38,10 @@ pub struct Config {
     pub vimrc: PathBuf,
     /// The built frontend (`web/dist`); without it only the API is served.
     pub web: Option<PathBuf>,
+    /// The model whose fields are shown for each task.
+    pub models: crate::config::Models,
+    /// Runs requested model tasks; without it, requests are refused.
+    pub field_runs: Option<Arc<FieldRuns>>,
 }
 
 #[derive(Clone)]
@@ -45,6 +51,8 @@ pub struct AppState {
     notes: NotesDir,
     vimrc: Arc<PathBuf>,
     web: Option<Arc<PathBuf>>,
+    models: crate::config::Models,
+    field_runs: Option<Arc<FieldRuns>>,
 }
 
 /// A JSON request body; a body that does not parse is a 400 with a JSON error.
@@ -69,6 +77,8 @@ pub fn router(db: Db, config: Config) -> Router {
         notes: NotesDir::new(config.notes),
         vimrc: Arc::new(config.vimrc),
         web: config.web.map(Arc::new),
+        models: config.models,
+        field_runs: config.field_runs,
     };
     let notes = Router::new()
         .route("/api/copies/{copy}/note", get(reader::read_note).put(reader::save_note))
@@ -101,6 +111,7 @@ pub fn router(db: Db, config: Config) -> Router {
         .route("/api/copies/{copy}/text", get(reader::text))
         .route("/api/copies/{copy}/highlights", get(reader::highlights).post(reader::add_highlight))
         .route("/api/copies/{copy}/position", get(reader::position))
+        .route("/api/copies/{copy}/fields", get(fields::fields).post(fields::request_fields))
         .route("/api/highlights/{highlight}", delete(reader::delete_highlight))
         .route("/api/notes/vimrc", get(reader::vimrc))
         .route("/api/history", get(reader::history))

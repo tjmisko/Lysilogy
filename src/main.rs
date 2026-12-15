@@ -10,7 +10,7 @@ use lysilogy::config::{self, Config, KeyFile, Overrides};
 use lysilogy::fields::{self, Clients, FieldsError, ModelAlias, Outcome, Runner};
 use lysilogy::identify::Mismatch;
 use lysilogy::ingest::{self, Options, Report};
-use lysilogy::model::{CopyId, Task, Usd};
+use lysilogy::model::{CopyId, ProviderKind, Task, Usd};
 use lysilogy::openalex::CITING_CAP;
 use lysilogy::store::Stats;
 
@@ -57,6 +57,15 @@ enum FieldsCommand {
         /// Every extracted, identified copy.
         #[arg(long)]
         all: bool,
+    },
+    /// Run every task with its configured model on every identified copy, or on the
+    /// named copies: Anthropic models through the Message Batches API at half price,
+    /// others directly. Collects batches an earlier run left waiting first, and lists
+    /// what the budget could not cover.
+    Backfill {
+        /// A copy ID; repeat for several.
+        #[arg(long = "copy")]
+        copies: Vec<i64>,
     },
     /// Run structure and glance with every model on a sample of papers spread by
     /// length, or on the named copies, and print the comparison as Markdown.
@@ -106,12 +115,19 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Serve => {
             std::fs::create_dir_all(&config.data)?;
             let db = Db::open(&config.data.join("graph.db"), READERS)?;
+            let field_runs = field_runs(&config)?;
             let web = config.web.filter(|web| web.join("index.html").is_file());
             if web.is_none() {
                 eprintln!("no built frontend found; serving the API only (run `npm run build` in web/)");
             }
-            let served =
-                api::Config { library: config.library, notes: config.notes, vimrc: config.vimrc, web };
+            let served = api::Config {
+                library: config.library,
+                notes: config.notes,
+                vimrc: config.vimrc,
+                web,
+                models: config.models,
+                field_runs,
+            };
             api::serve(config.bind, api::router(db, served)).await?;
         }
         Command::Fields { command } => run_fields(command, config).await?,
@@ -119,20 +135,65 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Model clients from the configured key files; a key file that cannot be read leaves
+/// its provider out.
+fn clients(config: &Config, strict: bool) -> Result<Clients, Box<dyn std::error::Error>> {
+    let read = |provider: &Option<config::Provider>| -> Result<_, Box<dyn std::error::Error>> {
+        match provider.as_ref().map(|p| p.api_key_file.read()).transpose() {
+            Ok(key) => Ok(key),
+            Err(error) if !strict => {
+                eprintln!("model calls through this provider are off: {error}");
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    };
+    Ok(Clients::new(read(&config.providers.anthropic)?, read(&config.providers.openrouter)?)?)
+}
+
+/// What the server needs to run requested model tasks; none when no provider has a key
+/// or the budget allows no spending.
+fn field_runs(config: &Config) -> Result<Option<Arc<api::FieldRuns>>, Box<dyn std::error::Error>> {
+    let configured = config.providers.anthropic.is_some() || config.providers.openrouter.is_some();
+    if !configured || config.budget.max_usd == Usd::ZERO {
+        return Ok(None);
+    }
+    let runner = Runner {
+        store: Arc::new(Mutex::new(open_store(&config.data)?)),
+        clients: Arc::new(clients(config, false)?),
+        library: config.library.clone(),
+        budget: config.budget.max_usd,
+    };
+    Ok(Some(Arc::new(api::FieldRuns::new(Arc::new(runner)))))
+}
+
 async fn run_fields(command: FieldsCommand, config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let store = open_store(&config.data)?;
-    let read =
-        |provider: &Option<config::Provider>| provider.as_ref().map(|p| p.api_key_file.read()).transpose();
-    let clients = Clients::new(read(&config.providers.anthropic)?, read(&config.providers.openrouter)?)?;
-    let (jobs, tasks, report_on) = match command {
-        FieldsCommand::Run { task, model, copies, all } => {
+    let clients = clients(&config, true)?;
+    let all = |store: &Store| -> Result<Vec<CopyId>, lysilogy::store::Error> {
+        Ok(store.identified_copies()?.into_iter().map(|(id, _)| id).collect())
+    };
+    let (jobs, report_on, batched) = match command {
+        FieldsCommand::Run { task, model, copies, all: every } => {
             let model = model.unwrap_or_else(|| config.models.for_task(task));
-            let copies: Vec<CopyId> = if all {
-                store.identified_copies()?.into_iter().map(|(id, _)| id).collect()
-            } else {
-                copies.into_iter().map(CopyId).collect()
-            };
-            (copies.iter().map(|&copy| (copy, model)).collect::<Vec<_>>(), vec![task], None)
+            let copies = if every { all(&store)? } else { copies.into_iter().map(CopyId).collect() };
+            (copies.iter().map(|&copy| (copy, vec![(task, model)])).collect::<Vec<_>>(), None, Vec::new())
+        }
+        FieldsCommand::Backfill { copies } => {
+            let copies =
+                if copies.is_empty() { all(&store)? } else { copies.into_iter().map(CopyId).collect() };
+            let plan = fields::TASKS.map(|task| (task, config.models.for_task(task)));
+            let direct: Vec<_> =
+                plan.into_iter().filter(|(_, model)| model.provider() != ProviderKind::Anthropic).collect();
+            let batched = copies
+                .iter()
+                .flat_map(|&copy| {
+                    plan.into_iter()
+                        .filter(|(_, model)| model.provider() == ProviderKind::Anthropic)
+                        .map(move |(task, model)| (copy, task, model))
+                })
+                .collect();
+            (copies.iter().map(|&copy| (copy, direct.clone())).collect(), None, batched)
         }
         FieldsCommand::Compare { sample, copies } => {
             let copies = if copies.is_empty() {
@@ -140,8 +201,11 @@ async fn run_fields(command: FieldsCommand, config: Config) -> Result<(), Box<dy
             } else {
                 copies.into_iter().map(CopyId).collect()
             };
-            let jobs = copies.iter().flat_map(|&copy| ModelAlias::ALL.map(|model| (copy, model))).collect();
-            (jobs, vec![Task::Structure, Task::Glance], Some(copies))
+            let plan: Vec<_> = ModelAlias::ALL
+                .into_iter()
+                .flat_map(|model| [(Task::Structure, model), (Task::Glance, model)])
+                .collect();
+            (copies.iter().map(|&copy| (copy, plan.clone())).collect(), Some(copies), Vec::new())
         }
     };
     let spent_before = store.model_spend()?;
@@ -153,7 +217,21 @@ async fn run_fields(command: FieldsCommand, config: Config) -> Result<(), Box<dy
         budget: config.budget.max_usd,
     });
     let started = Instant::now();
-    runner.run_jobs(jobs, tasks, PARALLEL_CALLS, print_outcome).await?;
+    if !batched.is_empty() {
+        runner.collect_pending(&print_outcome).await?;
+    }
+    let (direct, unfunded) = tokio::join!(
+        Arc::clone(&runner).run_jobs(jobs, PARALLEL_CALLS, print_outcome),
+        runner.run_batched(batched, &print_outcome)
+    );
+    direct?;
+    let unfunded = unfunded?;
+    if !unfunded.is_empty() {
+        eprintln!("the budget did not cover {} tasks:", unfunded.len());
+        for (copy, task) in &unfunded {
+            eprintln!("  copy {copy} {task}");
+        }
+    }
     let store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let spent = store.model_spend()?;
     eprintln!(

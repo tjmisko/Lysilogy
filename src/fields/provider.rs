@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::config::ApiKey;
 use crate::model::{ProviderKind, RunFailure, Usd};
-use crate::store::Usage;
+use crate::store::{BatchId, Usage};
 
 /// The most output a call may produce, thinking included.
 pub const MAX_OUTPUT_TOKENS: u64 = 32_000;
@@ -27,6 +27,9 @@ const PDF_TOKENS_PER_PAGE: u64 = 3_000;
 const TEXT_CHARS_PER_TOKEN: u64 = 3;
 
 const ANTHROPIC_URL: &str = "https://api.anthropic.com/v1/messages";
+const ANTHROPIC_BATCHES_URL: &str = "https://api.anthropic.com/v1/messages/batches";
+/// The Message Batches API bills every token at half the list price.
+const BATCH_PRICE: f64 = 0.5;
 const ANTHROPIC_VERSION: &str = "2026-10-21";
 /// Server-side fallback: a request declined by a safety classifier is re-run on the
 /// model Anthropic recommends for the refusal's category, in the same call.
@@ -50,6 +53,12 @@ pub enum ModelAlias {
 
 impl ModelAlias {
     pub const ALL: [Self; 3] = [Self::Opus, Self::Sonnet, Self::Deepseek];
+
+    /// The alias of a provider's model ID.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|model| model.id() == id)
+    }
 
     /// The provider's model ID.
     #[must_use]
@@ -180,6 +189,12 @@ impl Request<'_> {
         let usage = Usage { cache_write_tokens: input, output_tokens: MAX_OUTPUT_TOKENS, ..Usage::default() };
         Usd::try_from(cost(prices, usage)).unwrap_or(Usd::ZERO)
     }
+
+    /// The most the call can cost when sent in a batch.
+    #[must_use]
+    pub fn batch_estimate(&self) -> Usd {
+        Usd::try_from(self.estimate().get() * BATCH_PRICE).unwrap_or(Usd::ZERO)
+    }
 }
 
 /// What a completed call returned. A refusal or a truncated output is still billed.
@@ -221,13 +236,13 @@ async fn post(
     builder: reqwest::RequestBuilder,
     body: &Value,
 ) -> Result<Vec<u8>, CallError> {
+    send(provider, builder.header("content-type", "application/json").body(body.to_string())).await
+}
+
+/// Sends a request and returns the reply's bytes, or the error status with its body.
+async fn send(provider: ProviderKind, builder: reqwest::RequestBuilder) -> Result<Vec<u8>, CallError> {
     let http = |source| CallError::Http { provider, source };
-    let response = builder
-        .header("content-type", "application/json")
-        .body(body.to_string())
-        .send()
-        .await
-        .map_err(http)?;
+    let response = builder.send().await.map_err(http)?;
     let status = response.status();
     let bytes = response.bytes().await.map_err(http)?;
     if !status.is_success() {
@@ -343,10 +358,24 @@ impl Anthropic {
         })
     }
 
+    /// A request's body in a batch, which refuses server-side fallbacks.
+    #[must_use]
+    pub fn batch_params(request: &Request<'_>) -> Value {
+        let mut body = Self::body(request);
+        if let Some(body) = body.as_object_mut() {
+            body.remove("fallbacks");
+        }
+        body
+    }
+
     fn reply(requested: &str, bytes: &[u8]) -> Result<Reply, CallError> {
         let reply: AnthropicReply = serde_json::from_slice(bytes)
             .map_err(|source| CallError::Decode { provider: ProviderKind::Anthropic, source })?;
-        let (usage, dollars) = anthropic_bill(requested, &reply);
+        Ok(Self::read_reply(requested, &reply))
+    }
+
+    fn read_reply(requested: &str, reply: &AnthropicReply) -> Reply {
+        let (usage, dollars) = anthropic_bill(requested, reply);
         let text: String = reply
             .content
             .iter()
@@ -363,7 +392,56 @@ impl Anthropic {
             _ if text.trim().is_empty() => Err((RunFailure::Schema, "the reply has no text".to_owned())),
             _ => Ok(text.clone()),
         };
-        Ok(Reply { usage, cost: Usd::try_from(dollars).ok(), output, text })
+        Reply { usage, cost: Usd::try_from(dollars).ok(), output, text }
+    }
+}
+
+/// Where a batch is in its processing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchPhase {
+    InProgress,
+    Canceling,
+    Ended,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BatchStatus {
+    pub id: String,
+    pub processing_status: BatchPhase,
+}
+
+/// One line of a batch's results.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BatchLine {
+    pub custom_id: String,
+    pub result: BatchOutcome,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BatchOutcome {
+    Succeeded { message: Value },
+    Errored { error: Value },
+    Canceled,
+    Expired,
+}
+
+impl BatchOutcome {
+    /// The reply, billed at batch prices; `Err` says why there is none. Only a
+    /// succeeded request is billed.
+    pub fn reply(self, requested: &str) -> Result<Reply, String> {
+        let message = match self {
+            Self::Succeeded { message } => message,
+            Self::Errored { error } => return Err(format!("the batch request failed: {error}")),
+            Self::Canceled => return Err("the batch was canceled".to_owned()),
+            Self::Expired => return Err("the batch expired before the request ran".to_owned()),
+        };
+        let reply: AnthropicReply = serde_json::from_value(message)
+            .map_err(|error| format!("the batch reply did not parse: {error}"))?;
+        let mut reply = Anthropic::read_reply(requested, &reply);
+        reply.cost = reply.cost.and_then(|cost| Usd::try_from(cost.get() * BATCH_PRICE).ok());
+        Ok(reply)
     }
 }
 
@@ -500,6 +578,48 @@ impl Clients {
             anthropic: anthropic.map(|key| Anthropic { key }),
             openrouter: openrouter.map(|key| OpenRouter { key }),
         })
+    }
+
+    fn anthropic(
+        &self,
+        builder: impl FnOnce(&reqwest::Client) -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder, CallError> {
+        let client = self.anthropic.as_ref().ok_or(CallError::NoKey(ProviderKind::Anthropic))?;
+        Ok(builder(&self.http)
+            .header("x-api-key", client.key.expose())
+            .header("anthropic-version", ANTHROPIC_VERSION))
+    }
+
+    fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, CallError> {
+        serde_json::from_slice(bytes)
+            .map_err(|source| CallError::Decode { provider: ProviderKind::Anthropic, source })
+    }
+
+    /// Sends `(custom_id, params)` requests as one Message Batch.
+    pub async fn submit_batch(&self, requests: Vec<(String, Value)>) -> Result<BatchStatus, CallError> {
+        let requests: Vec<Value> = requests
+            .into_iter()
+            .map(|(custom_id, params)| json!({"custom_id": custom_id, "params": params}))
+            .collect();
+        let builder = self.anthropic(|http| http.post(ANTHROPIC_BATCHES_URL))?;
+        let bytes = post(ProviderKind::Anthropic, builder, &json!({ "requests": requests })).await?;
+        Self::decode(&bytes)
+    }
+
+    pub async fn batch_status(&self, batch: &BatchId) -> Result<BatchStatus, CallError> {
+        let builder = self.anthropic(|http| http.get(format!("{ANTHROPIC_BATCHES_URL}/{batch}")))?;
+        Self::decode(&send(ProviderKind::Anthropic, builder).await?)
+    }
+
+    /// An ended batch's results, one per request, in no particular order.
+    pub async fn batch_results(&self, batch: &BatchId) -> Result<Vec<BatchLine>, CallError> {
+        let builder = self.anthropic(|http| http.get(format!("{ANTHROPIC_BATCHES_URL}/{batch}/results")))?;
+        let bytes = send(ProviderKind::Anthropic, builder).await?;
+        bytes
+            .split(|&byte| byte == b'\n')
+            .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+            .map(Self::decode)
+            .collect()
     }
 
     pub async fn complete(&self, request: &Request<'_>) -> Result<Reply, CallError> {
@@ -642,6 +762,44 @@ mod tests {
         assert_eq!(body["output_config"]["format"]["schema"], schema);
         assert_eq!(body["fallbacks"], "default");
         assert!(body.get("temperature").is_none() && body["thinking"]["type"] == "adaptive");
+    }
+
+    #[test]
+    fn should_bill_half_and_drop_fallbacks_when_a_request_goes_in_a_batch() {
+        let schema = json!({"type": "object"});
+        let document = Document::Text("t".to_owned());
+        let request = Request {
+            model: ModelAlias::Sonnet,
+            system: "s",
+            document: &document,
+            instructions: "i",
+            schema_name: "t",
+            schema: &schema,
+        };
+        assert!(Anthropic::batch_params(&request).get("fallbacks").is_none());
+        assert!((request.batch_estimate().get() * 2.0 - request.estimate().get()).abs() < 1e-9);
+        let line: BatchLine = serde_json::from_str(
+            r#"{"custom_id":"run-1","result":{"type":"succeeded","message":{"model":"claude-sonnet-5-5",
+            "stop_reason":"end_turn","content":[{"type":"text","text":"{}"}],"usage":{"input_tokens":1000000,"output_tokens":0}}}}"#,
+        )
+        .unwrap();
+        let reply = line.result.reply("claude-sonnet-5-5").unwrap();
+        assert!((reply.cost.unwrap().get() - 1.0).abs() < 1e-9, "$2 a million input tokens, halved");
+        assert_eq!(reply.output, Ok("{}".to_owned()));
+    }
+
+    #[test]
+    fn should_give_no_reply_when_a_batch_request_errored_expired_or_was_canceled() {
+        for result in [
+            r#"{"type":"errored","error":{"type":"error","error":{"type":"invalid_request_error","message":"x"}}}"#,
+            r#"{"type":"expired"}"#,
+            r#"{"type":"canceled"}"#,
+            r#"{"type":"succeeded","message":{"content":"not a list"}}"#,
+        ] {
+            let outcome: BatchOutcome = serde_json::from_str(result).unwrap();
+            assert!(outcome.reply("claude-sonnet-5-5").is_err(), "{result}");
+        }
+        assert!(serde_json::from_str::<BatchOutcome>(r#"{"type":"pending"}"#).is_err());
     }
 
     #[test]

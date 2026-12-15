@@ -149,13 +149,14 @@ fn paper(store: &Store, copy: CopyId, models: &[ModelAlias], out: &mut String) -
             [String::from("(no run)"), String::new(), String::new(), String::from("(quote not verbatim)")];
         if let Some(run) = latest(&glance_runs, copy) {
             glance[0].clear();
-            for RunField { field, passage, .. } in store.run_fields(run.id)? {
+            for RunField { field, anchor, .. } in store.run_fields(run.id)? {
                 match field {
                     ModelField::Thesis(text) => glance[0] = text,
                     ModelField::PaperType(kind) => kind.as_str().clone_into(&mut glance[1]),
                     ModelField::Judgment { depth, reason } => glance[2] = format!("**{depth}**: {reason}"),
                     ModelField::HeadlineResult(text) => {
-                        glance[3] = format!("{text}<br>“{}”", passage.unwrap_or_default());
+                        glance[3] =
+                            format!("{text}<br>“{}”", anchor.map(|anchor| anchor.text).unwrap_or_default());
                     }
                     ModelField::GlossaryTerm { .. } => {}
                 }

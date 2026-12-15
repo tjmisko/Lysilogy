@@ -31,6 +31,10 @@ pub enum ApiError {
     RangeNotSatisfiable { length: u64 },
     #[error("could not read {path}: {source}")]
     Io { path: PathBuf, source: std::io::Error },
+    #[error("{message}")]
+    Unprocessable { code: &'static str, message: &'static str },
+    #[error("{0}")]
+    Unavailable(&'static str),
     #[error("a background task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
 }
@@ -56,6 +60,8 @@ impl ApiError {
             Self::NoRoute(_) => (StatusCode::NOT_FOUND, "no_route"),
             Self::FileMissing(_) => (StatusCode::NOT_FOUND, "file_missing"),
             Self::OutsideLibrary(_) => (StatusCode::FORBIDDEN, "outside_library"),
+            Self::Unprocessable { code, .. } => (StatusCode::UNPROCESSABLE_ENTITY, code),
+            Self::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "fields_unavailable"),
             Self::RangeNotSatisfiable { .. } => (StatusCode::RANGE_NOT_SATISFIABLE, "range_not_satisfiable"),
             Self::Io { .. } | Self::Task(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         }

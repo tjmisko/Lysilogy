@@ -7,6 +7,7 @@
 //! twice or repaired: a run that breaks the schema fails and says why.
 
 mod admit;
+mod batch;
 mod provider;
 mod report;
 
@@ -19,12 +20,13 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 pub use admit::{Found, PageIndex};
+pub use batch::Unfunded;
 pub use provider::{CallError, Clients, Document, ModelAlias, Provider, Reply, Request};
 pub use report::report;
 
 use crate::model::{
-    CopyId, ModelRunId, PageNumber, PaperType, ProviderKind, ReadingDepth, RunFailure, Task, Term, Usd,
-    WorkId,
+    CopyId, ModelRunId, ModelRunStatus, PageNumber, PaperType, ProviderKind, ReadingDepth, RunFailure, Task,
+    Term, Usd, WorkId,
 };
 use crate::store::{
     self, ModelField, NewOutline, NewRun, NewUnit, PageSpan, PromptVersion, RunEnd, RunWrites, Store,
@@ -48,11 +50,15 @@ pub enum FieldsError {
     NoWork(CopyId),
     #[error("could not read {}: {source}", path.display())]
     ReadPdf { path: PathBuf, source: std::io::Error },
+    #[error("the batch was not accepted: {0}")]
+    BatchRefused(String),
+    #[error("could not follow a batch: {0}")]
+    Batch(CallError),
     #[error("a task panicked or was cancelled: {0}")]
     Join(#[from] tokio::task::JoinError),
 }
 
-type Result<T> = std::result::Result<T, FieldsError>;
+pub type Result<T> = std::result::Result<T, FieldsError>;
 
 /// A task's prompt and the schema of its reply.
 fn task_files(task: Task) -> (&'static str, &'static str) {
@@ -69,7 +75,7 @@ fn task_files(task: Task) -> (&'static str, &'static str) {
     }
 }
 
-const TASKS: [Task; 3] = [Task::Structure, Task::Glance, Task::Glossary];
+pub const TASKS: [Task; 3] = [Task::Structure, Task::Glance, Task::Glossary];
 
 /// One reply schema for every task: an object with a field per task, holding that
 /// task's reply or null. The API renders the schema ahead of the paper, so a schema per
@@ -384,11 +390,61 @@ impl Paper {
         })
     }
 
-    fn document(&self, model: ModelAlias) -> &Document {
-        match model.provider() {
+    fn text(&self) -> PaperText<'_> {
+        PaperText { index: &self.index, page_count: self.page_count, work: self.work }
+    }
+
+    /// The call that runs a task's `instructions` on this paper with `model`.
+    fn request<'a>(&'a self, model: ModelAlias, instructions: &'a str) -> Request<'a> {
+        let document = match model.provider() {
             ProviderKind::Anthropic => &self.for_anthropic,
             ProviderKind::OpenRouter => &self.text,
+        };
+        Request {
+            model,
+            system: SYSTEM,
+            document,
+            instructions,
+            schema_name: "fields",
+            schema: &REPLY_SCHEMA,
         }
+    }
+}
+
+/// How a run ended and what it writes, from the provider's reply or why there is none
+/// (with the cost of the failed call, when known).
+fn settle(
+    task: Task,
+    reply: std::result::Result<Reply, (String, Option<Usd>)>,
+    paper: &PaperText,
+) -> (RunEnd, Option<RunWrites>) {
+    let failed = |usage, cost, failure, output| RunEnd {
+        usage,
+        cost,
+        failure: Some(failure),
+        output,
+        admitted: 0,
+        dropped: 0,
+    };
+    match reply {
+        Err((error, cost)) => (failed(None, cost, (RunFailure::Request, error), None), None),
+        Ok(Reply { usage, cost, output: Err(failure), text }) => {
+            (failed(Some(usage), cost, failure, (!text.is_empty()).then_some(text)), None)
+        }
+        Ok(Reply { usage, cost, output: Ok(output), .. }) => match admit(task, &output, paper) {
+            Ok(kept) => {
+                let end = RunEnd {
+                    usage: Some(usage),
+                    cost,
+                    failure: None,
+                    output: Some(output),
+                    admitted: kept.admitted,
+                    dropped: kept.dropped,
+                };
+                (end, Some(kept.writes))
+            }
+            Err(error) => (failed(Some(usage), cost, (RunFailure::Schema, error), Some(output)), None),
+        },
     }
 }
 
@@ -422,14 +478,7 @@ impl Runner {
     pub async fn run(&self, paper: &Paper, task: Task, model: ModelAlias) -> Result<Outcome> {
         let version = prompt_version(task);
         let instructions = instructions(task);
-        let request = Request {
-            model,
-            system: SYSTEM,
-            document: paper.document(model),
-            instructions: &instructions,
-            schema_name: "fields",
-            schema: &REPLY_SCHEMA,
-        };
+        let request = paper.request(model, &instructions);
         let new = NewRun {
             provider: model.provider(),
             model: model.id(),
@@ -440,96 +489,45 @@ impl Runner {
         };
         let run = lock(&self.store).begin_run(&new, self.budget)?;
         let started = std::time::Instant::now();
-        let reply = self.clients.complete(&request).await;
-        let text = PaperText { index: &paper.index, page_count: paper.page_count, work: paper.work };
-        let (end, writes) = match reply {
-            Err(error) => (
-                RunEnd {
-                    usage: None,
-                    cost: None,
-                    failure: Some((RunFailure::Request, error.to_string())),
-                    output: None,
-                    admitted: 0,
-                    dropped: 0,
-                },
-                None,
-            ),
-            Ok(Reply { usage, cost, output: Err(failure), text }) => (
-                RunEnd {
-                    usage: Some(usage),
-                    cost,
-                    failure: Some(failure),
-                    output: (!text.is_empty()).then_some(text),
-                    admitted: 0,
-                    dropped: 0,
-                },
-                None,
-            ),
-            Ok(Reply { usage, cost, output: Ok(output), .. }) => match admit(task, &output, &text) {
-                Ok(kept) => (
-                    RunEnd {
-                        usage: Some(usage),
-                        cost,
-                        failure: None,
-                        output: Some(output),
-                        admitted: kept.admitted,
-                        dropped: kept.dropped,
-                    },
-                    Some(kept.writes),
-                ),
-                Err(error) => (
-                    RunEnd {
-                        usage: Some(usage),
-                        cost,
-                        failure: Some((RunFailure::Schema, error)),
-                        output: Some(output),
-                        admitted: 0,
-                        dropped: 0,
-                    },
-                    None,
-                ),
-            },
-        };
+        let reply = self.clients.complete(&request).await.map_err(|error| (error.to_string(), None));
+        let (end, writes) = settle(task, reply, &paper.text());
         lock(&self.store).finish_run(run, &end, writes.as_ref())?;
         Ok(Outcome { copy: paper.copy, task, model, run, end, seconds: started.elapsed().as_secs_f64() })
     }
 
-    /// Whether `task` already succeeded on `copy` with `model` and the current prompt.
+    /// Whether `task` already succeeded on `copy` with `model` and the current prompt, or
+    /// waits in a batch.
     fn done(&self, copy: CopyId, task: Task, model: ModelAlias) -> Result<bool> {
         let version = prompt_version(task);
         let runs = lock(&self.store).runs(Some(copy), Some(task))?;
         Ok(runs.iter().any(|run| {
-            run.model == model.id()
-                && run.prompt_version == version
-                && run.failure.is_none()
-                && run.finished_at.is_some()
+            let waiting = run.status == ModelRunStatus::Running && run.batch.is_some();
+            let succeeded = run.status == ModelRunStatus::Succeeded;
+            run.model == model.id() && run.prompt_version == version && (waiting || succeeded)
         }))
     }
 
-    /// Runs each `(copy, model)` job's tasks in order, so later tasks read the cached
-    /// paper, with at most `parallel` jobs at once. Tasks that already succeeded with the
-    /// current prompt are skipped. `progress` sees each outcome or error as it arrives.
+    /// Runs each copy's `(task, model)` plan in order, so later tasks read the cached
+    /// paper, with at most `parallel` copies at once. Tasks that already succeeded with
+    /// the current prompt are skipped. `progress` sees each outcome or error as it arrives.
     pub async fn run_jobs(
         self: Arc<Self>,
-        jobs: Vec<(CopyId, ModelAlias)>,
-        tasks: Vec<Task>,
+        jobs: Vec<(CopyId, Vec<(Task, ModelAlias)>)>,
         parallel: usize,
         progress: impl Fn(Result<&Outcome>) + Send + Sync + 'static,
     ) -> Result<Vec<Outcome>> {
         let permits = Arc::new(Semaphore::new(parallel.max(1)));
         let progress = Arc::new(progress);
-        let tasks = Arc::new(tasks);
         let mut set = JoinSet::new();
-        for (copy, model) in jobs {
-            let (runner, permits, progress, tasks) =
-                (Arc::clone(&self), Arc::clone(&permits), Arc::clone(&progress), Arc::clone(&tasks));
+        for (copy, plan) in jobs {
+            let (runner, permits, progress) =
+                (Arc::clone(&self), Arc::clone(&permits), Arc::clone(&progress));
             set.spawn(async move {
                 let _permit = permits.acquire_owned().await;
                 let mut outcomes = Vec::new();
                 let mut paper = None;
-                for &task in tasks.iter() {
-                    let result = runner.job_task(&mut paper, copy, task, model).await;
-                    match result {
+                for (task, model) in plan {
+                    match runner.job_task(&mut paper, copy, task, model).await {
                         Ok(None) => {}
                         Ok(Some(outcome)) => {
                             progress(Ok(&outcome));

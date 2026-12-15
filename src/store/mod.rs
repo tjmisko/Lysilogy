@@ -40,7 +40,8 @@ pub use query::{
     Citation, Coauthor, MAX_HOPS, MAX_NEIGHBOURS, Neighbour, Neighbours, VenueYear, WorkSummary, WorkTopic,
 };
 pub use run::{
-    NewOutline, NewRun, NewUnit, PromptVersion, RunEnd, RunField, RunRecord, RunSection, RunWrites, Usage,
+    Anchor, BatchId, CopyFields, NewOutline, NewRun, NewUnit, PromptVersion, RunEnd, RunField, RunRecord,
+    RunSection, RunWrites, Shown, TaskRuns, Usage,
 };
 pub use write::{NewPerson, NewTopic, NewVenue, NewWork, WorkIds};
 
@@ -51,6 +52,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0003_reader.sql"),
     include_str!("../../migrations/0004_curation.sql"),
     include_str!("../../migrations/0005_model_fields.sql"),
+    include_str!("../../migrations/0006_batches.sql"),
 ];
 
 /// A kind of row a lookup can fail to find.
