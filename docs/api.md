@@ -48,15 +48,19 @@ absent from responses, not empty.
 | `GET /api/copies/{copy}/position` | The newest page reached, or `null` |
 | `PUT /api/works/{work}/reading-state` | `{status: unread \| reading \| read}` |
 
-Notes are files under `--notes`, opened without following symlinks. Library files are
+A copy's note is the one recorded for its work, else the file's path with `.md`; if
+another work already holds that name, the copy's ID is added (`Paper (copy 12).md`).
+The first save or open records the note for the work, so every copy of the work shares
+it and it stays put when the file moves. Notes are files under `--notes`, opened without
+following symlinks. Library files are
 served only if they resolve inside `--library`.
 
 ## History
 
 | Route | Does |
 |---|---|
-| `POST /api/history/events` | `{events: [{at, session, client_seq, kind, work?, copy?, list?, page?, dwell_ms?, payload?}]}`, at most 500; JSON whatever the content type, for `sendBeacon`. Returns `{accepted, duplicates}` |
-| `GET /api/history?before=&kinds=a,b&q=&limit=` | Events newest first grouped by session, with `next_before` to continue |
+| `POST /api/history/events` | `{events: [{at, session, client_seq, kind, work?, copy?, list?, page?, dwell_ms?, payload?}]}`, at most 500; JSON whatever the content type, for `sendBeacon`. A `work`, `copy` or `list` that no longer exists is recorded as `null`. Returns `{accepted, duplicates}` |
+| `GET /api/history?before=&before_event=&kinds=a,b&q=&limit=` | Events newest first grouped by session; pass `next_before` and `next_before_event` back as `before` and `before_event` to continue |
 | `GET /api/works/{work}/history` | First and last seen, opens, dwell time, position |
 | `GET /api/history/inspected?limit=` | Works inspected in graph views, most recent first, with counts |
 

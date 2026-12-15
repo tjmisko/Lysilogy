@@ -110,7 +110,9 @@ judgment is an assertion on the work.
   anchors to it.
 - A note's file is named after the copy's library path with `.md` (`NotePath`). The first
   save or open for a work records the file in `note`, so the note stays with the work
-  when its PDF moves or a second copy arrives. A copy with no work uses the named file.
+  when its PDF moves or a second copy arrives. A copy with no work uses the named file. A
+  name another work already holds gets the copy's ID (`Paper (copy 12).md`), so two works
+  never share a note.
 - An event carries the browser's session ID and sequence number, unique together, so a
   batch sent twice is recorded once; its kind is a closed vocabulary (`EventKind`). The
   newest event with a page is the reading position in that copy.
