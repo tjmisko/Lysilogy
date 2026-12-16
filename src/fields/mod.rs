@@ -21,7 +21,7 @@ use tokio::task::JoinSet;
 
 pub use admit::{Found, PageIndex};
 pub use batch::Unfunded;
-pub use provider::{CallError, Clients, Document, ModelAlias, Provider, Reply, Request};
+pub use provider::{CallError, Clients, Document, Effort, ModelAlias, PageImage, Provider, Reply, Request};
 pub use report::report;
 
 use crate::model::{
@@ -409,6 +409,7 @@ impl Paper {
             instructions,
             schema_name: "fields",
             schema: &REPLY_SCHEMA,
+            effort: Effort::Medium,
         }
     }
 }

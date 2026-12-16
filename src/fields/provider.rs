@@ -1,8 +1,8 @@
 //! Model providers over HTTP: the Anthropic Messages API and OpenRouter's chat
 //! completions, behind one interface. A request is a fixed system prompt, the paper
-//! (a cached PDF document block on Anthropic, page-marked text on OpenRouter), the
-//! task's instructions after it, and a JSON schema the reply must follow. Each reply
-//! carries the tokens billed and their cost.
+//! (a cached PDF document block or page images on Anthropic, page-marked text on
+//! OpenRouter), the task's instructions after it, and a JSON schema the reply must
+//! follow. Each reply carries the tokens billed and their cost.
 
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::config::ApiKey;
-use crate::model::{ProviderKind, RunFailure, Usd};
+use crate::model::{PageNumber, ProviderKind, RunFailure, Usd};
 use crate::store::{BatchId, Usage};
 
 /// The most output a call may produce, thinking included.
@@ -34,9 +34,8 @@ const ANTHROPIC_VERSION: &str = "2026-10-21";
 /// Server-side fallback: a request declined by a safety classifier is re-run on the
 /// model Anthropic recommends for the refusal's category, in the same call.
 const ANTHROPIC_BETA: &str = "server-side-fallback-2026-07-01";
-/// Thinking depth. Claude Opus 5.5 defaults to medium and Sonnet 5.5 to high; both get
-/// medium so the comparison holds effort fixed.
-const EFFORT: &str = "medium";
+/// An image costs one token for each 28 by 28 pixel patch.
+const IMAGE_PATCH: u32 = 28;
 const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
 
 /// The models a task can run on.
@@ -128,6 +127,53 @@ fn cost(prices: Prices, usage: Usage) -> f64 {
         + dollars(usage.cache_write_tokens, prices.cache_write)
 }
 
+/// How hard the model thinks before it answers. Claude Opus 5.5 defaults to medium and
+/// Sonnet 5.5 to high; tasks ask for medium so a comparison holds effort fixed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, serde::Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl Effort {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
+
+/// One page as an image the caller rendered. Sent no larger than the API's limit for
+/// the model, it is not resized, so pixel positions in a reply are positions in this
+/// image. A PDF document block gives no such frame: its pages are rendered by the API
+/// at a size the caller does not learn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageImage {
+    pub page: PageNumber,
+    pub width: u32,
+    pub height: u32,
+    /// `image/png` or `image/jpeg`.
+    pub media_type: &'static str,
+    pub base64: String,
+}
+
+impl PageImage {
+    /// The line that introduces the image, so a reply can name the page and stay inside it.
+    fn heading(&self) -> String {
+        format!("Page {} ({} by {} pixels):", self.page, self.width, self.height)
+    }
+
+    fn tokens(&self) -> u64 {
+        u64::from(self.width.div_ceil(IMAGE_PATCH)) * u64::from(self.height.div_ceil(IMAGE_PATCH))
+    }
+}
+
 /// The paper as a provider receives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Document {
@@ -135,6 +181,8 @@ pub enum Document {
     Pdf { base64: String, pages: u32 },
     /// The extracted text with a `[page N]` line before each page.
     Text(String),
+    /// Pages as images, for tasks that answer with positions on the page.
+    Pages(Vec<PageImage>),
 }
 
 impl Document {
@@ -158,12 +206,13 @@ impl Document {
         match self {
             Self::Pdf { pages, .. } => u64::from(*pages) * PDF_TOKENS_PER_PAGE,
             Self::Text(text) => text.len() as u64 / TEXT_CHARS_PER_TOKEN,
+            Self::Pages(pages) => pages.iter().map(PageImage::tokens).sum(),
         }
     }
 
     fn text(&self) -> &str {
         match self {
-            Self::Pdf { .. } => "",
+            Self::Pdf { .. } | Self::Pages(_) => "",
             Self::Text(text) => text,
         }
     }
@@ -178,6 +227,7 @@ pub struct Request<'a> {
     pub instructions: &'a str,
     pub schema_name: &'static str,
     pub schema: &'a Value,
+    pub effort: Effort,
 }
 
 impl Request<'_> {
@@ -219,6 +269,8 @@ pub enum CallError {
     Status { provider: ProviderKind, status: reqwest::StatusCode, body: String },
     #[error("{provider} reply did not parse: {source}")]
     Decode { provider: ProviderKind, source: serde_json::Error },
+    #[error("page images are sent only to Anthropic models, not through {0}")]
+    NoImages(ProviderKind),
 }
 
 /// A provider that serves structured calls.
@@ -339,22 +391,41 @@ fn anthropic_bill(requested: &str, reply: &AnthropicReply) -> (Usage, f64) {
 impl Anthropic {
     fn body(request: &Request<'_>) -> Value {
         let cache = json!({"type": "ephemeral"});
-        let paper = match request.document {
-            Document::Pdf { base64, .. } => json!({
+        let mut content = match request.document {
+            Document::Pdf { base64, .. } => vec![json!({
                 "type": "document",
                 "source": {"type": "base64", "media_type": "application/pdf", "data": base64},
-                "cache_control": cache,
-            }),
-            Document::Text(text) => json!({"type": "text", "text": text, "cache_control": cache}),
+            })],
+            Document::Text(text) => vec![json!({"type": "text", "text": text})],
+            Document::Pages(pages) => pages
+                .iter()
+                .flat_map(|page| {
+                    [
+                        json!({"type": "text", "text": page.heading()}),
+                        json!({
+                            "type": "image",
+                            "source": {"type": "base64", "media_type": page.media_type, "data": page.base64},
+                        }),
+                    ]
+                })
+                .collect(),
         };
+        // The paper is the cached prefix: the breakpoint goes on its last block.
+        if let Some(last) = content.last_mut() {
+            last["cache_control"] = cache;
+        }
+        content.push(json!({"type": "text", "text": request.instructions}));
         json!({
             "model": request.model.id(),
             "max_tokens": MAX_OUTPUT_TOKENS,
             "thinking": {"type": "adaptive"},
-            "output_config": {"effort": EFFORT, "format": {"type": "json_schema", "schema": request.schema}},
+            "output_config": {
+                "effort": request.effort.as_str(),
+                "format": {"type": "json_schema", "schema": request.schema},
+            },
             "fallbacks": "default",
             "system": [{"type": "text", "text": request.system}],
-            "messages": [{"role": "user", "content": [paper, {"type": "text", "text": request.instructions}]}],
+            "messages": [{"role": "user", "content": content}],
         })
     }
 
@@ -554,6 +625,9 @@ impl OpenRouter {
 
 impl Provider for OpenRouter {
     async fn complete(&self, http: &reqwest::Client, request: &Request<'_>) -> Result<Reply, CallError> {
+        if matches!(request.document, Document::Pages(_)) {
+            return Err(CallError::NoImages(ProviderKind::OpenRouter));
+        }
         let builder = http.post(OPENROUTER_URL).bearer_auth(self.key.expose());
         let bytes = post(ProviderKind::OpenRouter, builder, &Self::body(request)).await?;
         Self::reply(&bytes)
@@ -752,6 +826,40 @@ mod tests {
     }
 
     #[test]
+    fn should_head_each_page_image_and_cache_the_last_when_the_paper_is_pages() {
+        let page = |number: u32| PageImage {
+            page: PageNumber::new(number).unwrap(),
+            width: 1000,
+            height: 1300,
+            media_type: "image/png",
+            base64: format!("png{number}"),
+        };
+        let document = Document::Pages(vec![page(3), page(4)]);
+        let schema = json!({"type": "object"});
+        let request = Request {
+            model: ModelAlias::Sonnet,
+            system: "s",
+            document: &document,
+            instructions: "task",
+            schema_name: "t",
+            schema: &schema,
+            effort: Effort::High,
+        };
+        let body = Anthropic::body(&request);
+        let content = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 5);
+        assert_eq!(content[0]["text"], "Page 3 (1000 by 1300 pixels):");
+        assert_eq!(content[1]["source"]["data"], "png3");
+        assert!(content[1].get("cache_control").is_none());
+        assert_eq!(content[3]["source"]["media_type"], "image/png");
+        assert_eq!(content[3]["cache_control"]["type"], "ephemeral");
+        assert_eq!(content[4]["text"], "task");
+        assert_eq!(body["output_config"]["effort"], "high");
+        // 1000 by 1300 pixels is 36 by 47 patches.
+        assert_eq!(document.input_tokens(), 2 * 36 * 47);
+    }
+
+    #[test]
     fn should_cache_the_paper_before_the_instructions_when_building_an_anthropic_body() {
         let schema = json!({"type": "object"});
         let document = Document::Pdf { base64: "JVBERi0=".to_owned(), pages: 2 };
@@ -762,6 +870,7 @@ mod tests {
             instructions: "task",
             schema_name: "t",
             schema: &schema,
+            effort: Effort::Medium,
         };
         let body = Anthropic::body(&request);
         let content = &body["messages"][0]["content"];
@@ -784,6 +893,7 @@ mod tests {
             instructions: "i",
             schema_name: "t",
             schema: &schema,
+            effort: Effort::Medium,
         };
         assert!(Anthropic::batch_params(&request).get("fallbacks").is_none());
         assert!((request.batch_estimate().get() * 2.0 - request.estimate().get()).abs() < 1e-9);
@@ -829,6 +939,7 @@ mod tests {
             instructions: "",
             schema_name: "t",
             schema: &schema,
+            effort: Effort::Medium,
         };
         let opus = request(ModelAlias::Opus).estimate().get();
         assert!((opus - (30_000.0 * 5.0 + 32_000.0 * 20.0) / 1e6).abs() < 1e-9, "{opus}");
