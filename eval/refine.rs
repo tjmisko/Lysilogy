@@ -89,7 +89,8 @@ pub async fn render(
         (pixels(area.x_min), pixels(area.y_min), pixels(area.width()), pixels(area.height()));
     let crop = Crop { label: prediction.label.clone(), x: x as f32 / scale, y: y as f32 / scale, scale };
     let name: String = prediction.label.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
-    let path = dir.join(format!("page-{}-{name}-{max_tokens}.png", prediction.page));
+    // Named by the pixels it covers: runs with other first boxes cut other crops.
+    let path = dir.join(format!("page-{}-{name}-{x}-{y}-{width}x{height}.png", prediction.page));
     if !path.exists() {
         let io = |source| ToolError::Spawn { program: "pdftoppm", source };
         std::fs::create_dir_all(dir).map_err(io)?;
