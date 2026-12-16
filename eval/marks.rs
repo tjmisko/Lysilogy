@@ -95,10 +95,11 @@ fn split(line: &str) -> Option<(Vec<&str>, Position)> {
     Some((fields, Position { x: x / SP_PER_BP, y: y / SP_PER_BP, page }))
 }
 
-/// A TeX length such as `229.5pt`, in PDF points.
+/// A TeX length such as `229.5pt`, in PDF points. Some float packages set their
+/// content in a box of no width, so zero is a length.
 fn length(text: &str) -> Option<f32> {
     let points: f32 = text.trim().strip_suffix("pt")?.parse().ok()?;
-    (points.is_finite() && points > 0.0).then_some(points / PT_PER_BP)
+    (points.is_finite() && points >= 0.0).then_some(points / PT_PER_BP)
 }
 
 struct OpenFloat {
@@ -114,9 +115,40 @@ struct OpenCaption {
     start: Position,
 }
 
-/// Groups the records of a `.lytruth` file. A record that does not parse is an error; records
-/// that parse but do not pair up are counted in `broken` and left out.
-pub fn parse(text: &str) -> Result<Marks, MalformedMark> {
+/// Groups the records of a `.lytruth` file. Records that do not pair up are counted in
+/// `broken` and left out, and so is a line that is no record: a float number that TeX
+/// could not expand to plain text spills over several lines.
+#[must_use]
+pub fn parse(text: &str) -> Marks {
+    let mut marks = Marks::default();
+    let mut rest = text;
+    loop {
+        match parse_strict(rest) {
+            Ok(parsed) => {
+                marks.floats.extend(parsed.floats);
+                marks.stray_captions.extend(parsed.stray_captions);
+                marks.broken += parsed.broken;
+                return marks;
+            }
+            Err(malformed) => {
+                // Keep what came before the bad line, drop the line, and go on after it.
+                let mut lines = rest.split_inclusive('\n');
+                let before: usize = lines.by_ref().take(malformed.line - 1).map(str::len).sum();
+                let bad = lines.next().map_or(0, str::len);
+                if let Ok(parsed) = parse_strict(&rest[..before]) {
+                    marks.floats.extend(parsed.floats);
+                    marks.stray_captions.extend(parsed.stray_captions);
+                    marks.broken += parsed.broken;
+                }
+                marks.broken += 1;
+                rest = &rest[before + bad..];
+            }
+        }
+    }
+}
+
+/// As `parse`, but a line that is no record is an error naming it.
+pub fn parse_strict(text: &str) -> Result<Marks, MalformedMark> {
     let mut marks = Marks::default();
     let mut float: Option<OpenFloat> = None;
     let mut caption: Option<OpenCaption> = None;
@@ -197,7 +229,7 @@ mod tests {
 
     #[test]
     fn should_group_a_float_with_its_caption_when_records_pair_up() {
-        let marks = parse(ONE_FIGURE).unwrap();
+        let marks = parse(ONE_FIGURE);
         assert_eq!((marks.broken, marks.stray_captions.len(), marks.floats.len()), (0, 0, 1));
         let float = &marks.floats[0];
         assert_eq!((float.kind, float.page.get(), float.captions.len()), (Kind::Figure, 1, 1));
@@ -212,32 +244,32 @@ mod tests {
     #[test]
     fn should_take_the_width_from_the_end_record_when_a_float_spans_both_columns() {
         let wide = ONE_FIGURE.replace("fe|figure|229.5pt", "fe|figure|469.0pt");
-        let marks = parse(&wide).unwrap();
+        let marks = parse(&wide);
         assert!((marks.floats[0].band.width - 469.0 * 72.0 / 72.27).abs() < 0.01);
     }
 
     #[test]
     fn should_count_a_caption_as_stray_when_no_float_is_open() {
-        let marks = parse("cs|figure|2|200.0pt|100|200|3\nce|figure|100|100|3\n").unwrap();
+        let marks = parse("cs|figure|2|200.0pt|100|200|3\nce|figure|100|100|3\n");
         assert_eq!(marks.stray_captions.iter().map(|page| page.get()).collect::<Vec<_>>(), [3]);
         assert!(marks.floats.is_empty());
     }
 
     #[test]
     fn should_count_broken_records_when_a_float_never_ends_or_ends_on_another_page() {
-        assert_eq!(parse("fs|figure|229.5pt|1|2|1\n").unwrap().broken, 1);
+        assert_eq!(parse("fs|figure|229.5pt|1|2|1\n").broken, 1);
         let split = "fs|table|229.5pt|1|2|1\nfe|table|229.5pt|1|2|2\n";
-        let marks = parse(split).unwrap();
+        let marks = parse(split);
         assert_eq!((marks.broken, marks.floats.len()), (1, 0));
-        assert_eq!(parse("fe|table|229.5pt|1|2|2\n").unwrap().broken, 1);
-        assert_eq!(parse("ce|table|1|2|2\n").unwrap().broken, 1);
+        assert_eq!(parse("fe|table|229.5pt|1|2|2\n").broken, 1);
+        assert_eq!(parse("ce|table|1|2|2\n").broken, 1);
     }
 
     #[test]
     fn should_keep_other_float_types_and_numbers_that_hold_the_separator() {
         let text = "fs|algorithm|229.5pt|1|900|1\ncs|algorithm|A|1|229.5pt|1|800|1\n\
                     ce|algorithm|1|700|1\nfe|algorithm|229.5pt|1|700|1\n";
-        let marks = parse(text).unwrap();
+        let marks = parse(text);
         assert_eq!(marks.floats[0].kind, Kind::Other);
         assert_eq!(marks.floats[0].captions[0].number, "A|1");
     }
@@ -251,8 +283,23 @@ mod tests {
             "fe|figure|wide|1|2|1",
             "fs|figure|1pt|1|2|0",
         ] {
-            assert!(parse(bad).is_err(), "{bad}");
+            assert!(parse_strict(bad).is_err(), "{bad}");
+            assert_eq!(parse(bad).broken, 1, "{bad}");
         }
-        assert_eq!(parse("\n\n").unwrap(), Marks::default());
+        assert_eq!(parse("\n\n"), Marks::default());
+    }
+
+    #[test]
+    fn should_keep_the_floats_around_a_line_that_is_no_record() {
+        let text = format!("{ONE_FIGURE}cs|figure|\\unhbox \\bgroup\n}}|229.5pt|1|2|1\n{ONE_FIGURE}");
+        let marks = parse(&text);
+        assert_eq!(marks.floats.len(), 2);
+        assert!(marks.broken >= 1, "{marks:?}");
+    }
+
+    #[test]
+    fn should_accept_a_float_of_no_width() {
+        let marks = parse("fs|algocf|0.0pt|1|900|1\nfe|algocf|0.0pt|1|700|1\n");
+        assert_eq!((marks.broken, marks.floats.len(), marks.floats[0].kind), (0, 1, Kind::Other));
     }
 }

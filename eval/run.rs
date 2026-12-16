@@ -27,8 +27,9 @@ use crate::truth::{Issue, Truth};
 /// Sonnet 5.5's list price for input, in dollars per million tokens, for the estimate
 /// that guards the run's budget. The cost recorded for a call is what the reply billed.
 const INPUT_USD_PER_MTOK: f64 = 2.0 * 1.25;
-/// An allowance for a call's output in the same estimate.
-const OUTPUT_ALLOWANCE_USD: f64 = 0.06;
+/// An allowance for a call's output in the same estimate, for each page sent: about
+/// 300 output tokens, twice what the first runs used.
+const OUTPUT_ALLOWANCE_USD: f64 = 0.003;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
@@ -162,7 +163,7 @@ fn estimate(pages: &[Rendered]) -> f64 {
         pages.iter().map(|page| u64::from(page.width.div_ceil(28) * page.height.div_ceil(28))).sum();
     #[allow(clippy::cast_precision_loss)]
     let input = tokens as f64 * INPUT_USD_PER_MTOK / 1e6;
-    input + OUTPUT_ALLOWANCE_USD
+    input + OUTPUT_ALLOWANCE_USD * pages.len() as f64
 }
 
 fn load(pages: &[Rendered]) -> Result<Document, RunError> {

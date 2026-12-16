@@ -482,6 +482,22 @@ Title matches are ordered by citations, not bm25: FTS5's bm25 divides by the who
 length, so a work with many authors ranked below a shorter row with the same title words
 ("attention is all you need" put the Vaswani paper third of three). Now it comes first.
 
+## Evals (2026-12-15)
+
+`lysilogy-eval`, a second binary in `eval/`, builds truth for model fields from arXiv
+LaTeX sources and scores Sonnet against it (`docs/evals.md`). It is outside `src/` and
+outside the size heuristic. Production gained `Document::Pages` and `Request::effort` in
+`src/fields/provider.rs`.
+
+First task, figures and tables, on 84 papers with truth (795 objects): Sonnet finds
+97% and draws 92% of boxes at IoU 0.8 on clean pages, 81% on scan-like pages, with
+every label right, for about $0.10 a paper. Details are in
+`docs/experiment-reports/2026-12-15-figure-extraction.md`. Eval spend was $17.02,
+recorded in each run's `calls.jsonl`, not in the store's ledger.
+
+Not built: a production `figures` task (store, admission, reader views), truth for
+section headings, and a real-scan set.
+
 ## What remains
 
 **P3: model fields.** Parts 1 and 2 are done. To do:

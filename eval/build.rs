@@ -113,13 +113,8 @@ pub async fn build(tex: &TexLive, paper: &PaperDir) -> Result<(Built, Option<Tru
     }
     let records = paper.records();
     let text = std::fs::read(&records).map_err(io(&records))?;
-    let truth = match marks::parse(&String::from_utf8_lossy(&text)) {
-        Ok(marks) => truth::build(&paper.pdf(), &marks).await?,
-        Err(malformed) => {
-            let error = malformed.to_string();
-            return Ok((Built::CompileFailed { preamble: compile::preamble_version(), error }, None));
-        }
-    };
+    let marks = marks::parse(&String::from_utf8_lossy(&text));
+    let truth = truth::build(&paper.pdf(), &marks).await?;
     write_json(&paper.truth(), &truth)?;
     Ok((built, Some(truth)))
 }

@@ -232,7 +232,15 @@ impl Arxiv {
         skip: u32,
         count: u32,
     ) -> Result<Vec<PaperId>, FetchError> {
-        let window = format!("{year:04}{month:02}010000+TO+{year:04}{month:02}312359");
+        // arXiv answers 500 to a day the month does not have.
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let days = match month {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        let window = format!("{year:04}{month:02}010000+TO+{year:04}{month:02}{days}2359");
         let url = format!(
             "{QUERY_URL}?search_query=cat:{category}+AND+submittedDate:[{window}]&start={skip}&max_results={count}\
              &sortBy=submittedDate&sortOrder=descending"
