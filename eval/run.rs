@@ -150,13 +150,18 @@ impl RunDir {
         Ok(latest.into_values().collect())
     }
 
+    /// Appends one record as one write, one call at a time: calls finish concurrently,
+    /// and `writeln!` may split a line into several writes that interleave.
     fn append(&self, call: &Call) -> Result<(), RunError> {
+        static APPENDING: Mutex<()> = Mutex::new(());
         let path = self.calls_path();
-        let line =
+        let mut line =
             serde_json::to_string(call).map_err(|source| BuildError::Json { path: path.clone(), source })?;
+        line.push('\n');
+        let _turn = APPENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut file =
             std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(io(&path))?;
-        writeln!(file, "{line}").map_err(io(&path))
+        file.write_all(line.as_bytes()).map_err(io(&path))
     }
 }
 
