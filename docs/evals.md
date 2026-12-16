@@ -71,6 +71,9 @@ sides:
 | `blank` | No ink where the body or caption should be. |
 | `broken_records` | Records that do not pair up. The whole paper is left out. |
 
+Known gap: in at least one IEEEtran paper (1910.14215v2) the caption's records cover
+only its first line, so its caption truth is one line long. Its bodies are right.
+
 Floats of other types (algorithms, listings) become ignored regions: a prediction there
 counts neither for nor against. Not covered: a graphic outside a float with no caption,
 rotated floats, and sources that need XeLaTeX, LuaLaTeX or DVI.
@@ -94,9 +97,36 @@ therefore the same input as `clean`; the text layer matters only to truth.
 - Precision, recall and F1 for both. Over found objects: mean IoU, kind right, label
   right (the number after the last space), and caption similarity (1 minus edit distance
   over the longer length, on letters and digits).
+- **Usable crop**: whether the predicted box would make a good crop. A reader does not
+  mind a box a little too big; they mind a figure cut short or a crop that slices a
+  line of text. A found object's box is judged against four rules, in order:
+  - *cut*: some of the object's ink lies outside the box (1.5 pt slack, about two
+    pixels of a page at 1,568 tokens);
+  - *clips text*: an edge runs through a word of the page that is not part of the
+    object (word boxes from the text layer, kept in truth);
+  - *takes in other text*: the box holds a whole word that is not part of it, such as
+    a caption line or body text;
+  - *blank margin*: the box holds only the object, but with more than 12 pt (one line
+    of body text) of blank page on some side.
+  A box that breaks none is usable. The report gives usable-crop F1 under the strict
+  rule and with any blank margin allowed, and the share of each failure. From the third
+  prompt on, caption boxes are judged the same way against the caption's truth box.
+- `score --pad P` grows every box by P points first; `score --snap R` first moves each
+  edge that runs through ink out to the white past it, by at most R points. Both
+  measure what a fixed step after the model would do.
 - **Intervals** resample papers, not figures: a paper's figures share a class file and a
   style, so they are not independent. A comparison of two runs resamples the papers both
   scored and keeps each paper's pair of results together.
+
+## Crop and refine
+
+`run NAME --refine-from BASE --prompt prompts/figures-refine.md --schema
+prompts/figures-refine.schema.json` makes a second call for every figure BASE found. It
+sends a crop of the clean PDF around the figure's two boxes, with 36 pt of page around
+them, rendered as sharp as `--page-tokens` allows (at most 400 dpi), and asks for both
+boxes again in the crop's pixels. Label, kind and caption text stay as BASE gave them;
+a failed reply leaves BASE's box. `score` and `show` read a refine run on BASE's pages.
+Crops come from the clean PDF, so refining a `scan` run is not yet meaningful.
 
 ## Splits and tuning
 
@@ -118,6 +148,9 @@ cargo run --bin lysilogy-eval -- show 2309.16588v2
 cargo run --bin lysilogy-eval -- run v3 --prompt prompts/figures.md --max-usd 6
 cargo run --bin lysilogy-eval -- score v3 --against v2 --worst 5
 cargo run --bin lysilogy-eval -- show 2309.16588v2 --run v3
+cargo run --bin lysilogy-eval -- score v3 --snap 8
+cargo run --bin lysilogy-eval -- run v3-refine --refine-from v3 \
+  --prompt prompts/figures-refine.md --schema prompts/figures-refine.schema.json --max-usd 6
 ```
 
 `run` reads the Anthropic key from the file `~/.config/lysilogy/config.toml` names. Eval
