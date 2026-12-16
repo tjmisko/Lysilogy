@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["figures"],
+  "properties": {
+    "figures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["page", "kind", "label", "box", "caption"],
+        "properties": {
+          "page": {"type": "integer"},
+          "kind": {"type": "string", "enum": ["figure", "table"]},
+          "label": {"type": "string"},
+          "box": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["x1", "y1", "x2", "y2"],
+            "properties": {
+              "x1": {"type": "integer"},
+              "y1": {"type": "integer"},
+              "x2": {"type": "integer"},
+              "y2": {"type": "integer"}
+            }
+          },
+          "caption": {"type": "string"}
+        }
+      }
+    }
+  }
+}

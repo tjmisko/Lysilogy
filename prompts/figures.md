@@ -1,0 +1,10 @@
+Task: find every figure and table on these pages.
+
+Each page comes as an image, after a line that gives its page number and its size in pixels. The pages may be scans: tilted, grey or noisy.
+
+figures: every figure and table that has a printed caption, in the order the pages show them. A figure with several panels under one caption is one entry. Leave out algorithms, code listings, equations, logos and anything without a caption. If the pages hold none, return an empty list. For each one:
+- page: the page number from the line before the image.
+- kind: figure or table, as its caption calls it.
+- label: the label that starts the caption, as printed, such as "Figure 3", "Fig. 3" or "Table II".
+- box: the smallest rectangle that holds the whole figure or table without its caption, in pixels of that page's image. x1 and y1 are the top left corner, x2 and y2 the bottom right, measured from the image's top left corner. Include axis labels, tick labels, legends, panel titles and panel labels such as (a) and (b). Leave out the caption and the body text around it.
+- caption: the caption exactly as printed, label included.

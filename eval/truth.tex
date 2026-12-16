@@ -1,0 +1,43 @@
+% Records where every float and caption lands while a paper compiles. Read before the
+% paper's main file: pdflatex '\input{lytruth}\input{main}'.
+%
+% Each record is one line of \jobname.lytruth, fields separated by "|", ending with the
+% position pdfTeX saved (x and y in scaled points from the page's lower left corner)
+% and the page counted from 1:
+%   fs|type|width      the top of a float's box, as its content starts
+%   cs|type|number|width   just before a caption is set
+%   ce|type            just after it
+%   fe|type|width      the bottom of the float's box
+% The patches go in at the end of \begin{document}, after the class and its packages
+% have made their own definitions of the three macros.
+\makeatletter
+\newwrite\ly@out
+\immediate\openout\ly@out=\jobname.lytruth
+\def\ly@mark#1#2{%
+  \begingroup
+  \protected@edef\ly@fields{#2}%
+  \pdfsavepos
+  \edef\ly@write{\write\ly@out{#1\string|\ly@fields\string|\noexpand\the\noexpand\pdflastxpos
+    \string|\noexpand\the\noexpand\pdflastypos\string|\noexpand\the\noexpand\ReadonlyShipoutCounter}}%
+  \ly@write
+  \endgroup}
+\def\ly@captype{\@ifundefined{@captype}{none}{\@captype}}
+\def\ly@number{\@ifundefined{the\ly@captype}{}{\@nameuse{the\ly@captype}}}
+\newif\ifly@started
+\def\ly@start{\ifly@started\else\ly@startedtrue\ly@mark{fs}{\ly@captype\string|\the\hsize}\fi}
+\AddToHook{begindocument/end}{%
+  % A float's box opens in \@xfloat, which ends with \@floatboxreset. Some classes
+  % (IEEEtran) define \@floatboxreset again at every float, and the float package's
+  % [H] floats call it without \@xfloat, so the start is marked from both, once.
+  \g@addto@macro\@floatboxreset{\ly@start}%
+  \let\ly@xfloat\@xfloat
+  \def\@xfloat#1[#2]{\ly@xfloat{#1}[#2]\ly@start}%
+  \let\ly@endfloatbox\@endfloatbox
+  \def\@endfloatbox{\par\ly@mark{fe}{\ly@captype\string|\the\hsize}\ly@endfloatbox}%
+  \let\ly@makecaption\@makecaption
+  \long\def\@makecaption#1#2{%
+    \ly@mark{cs}{\ly@captype\string|\ly@number\string|\the\hsize}%
+    \ly@makecaption{#1}{#2}%
+    \ly@mark{ce}{\ly@captype}}%
+}
+\makeatother
