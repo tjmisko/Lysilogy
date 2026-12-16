@@ -1,9 +1,11 @@
 # Evals
 
-Status: 2026-12-15. `lysilogy-eval` builds ground truth for model fields from arXiv LaTeX
+Status: 2026-12-16. `lysilogy-eval` builds ground truth for model fields from arXiv LaTeX
 sources and scores Sonnet against it. The first task is figure and table extraction:
-page, box, label and caption. Results are in
-`docs/experiment-reports/2026-12-15-figure-extraction.md`.
+page, body box, caption box, label and caption. Results are in
+`docs/experiment-reports/2026-12-15-figure-extraction.md` and
+`docs/experiment-reports/2026-12-16-figure-crops.md`. The corpus is 266 listed papers,
+234 in use. Best setting so far: 4,784-token pages, 88% usable crops on test.
 
 ## Why LaTeX
 
@@ -165,6 +167,13 @@ spending is not in the store's ledger; each run's `calls.jsonl` holds its cost.
   `gzip`.
 
 ## Next
+
+- **A crop tool.** Give the model a client tool that renders part of a page at a
+  chosen resolution and returns the image, so it checks a box when unsure instead of a
+  fixed second pass for every figure. Compare it with 4,784-token pages on the
+  50-paper subset.
+- **Notes under figures.** Truth counts free-text notes inside a figure's float as
+  body; the prompt does not. Decide which is right, then fix the other.
 
 - **Real scans.** Synthetic damage understates real damage: one benchmark measured a
   3-point drop on digitally degraded pages and 12 on recaptured ones. Print 30 to 50
