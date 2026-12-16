@@ -20,6 +20,7 @@ use crate::corpus::{Corpus, PaperId};
 use crate::geometry::rect;
 use crate::marks::Kind;
 use crate::pages::{self, Rendered, Variant};
+use crate::refine::{self, Crop};
 use crate::score::{Prediction, Target};
 use crate::tool::ToolError;
 use crate::truth::{Issue, Truth};
@@ -41,6 +42,8 @@ pub enum RunError {
     Io { path: PathBuf, source: std::io::Error },
     #[error("run {name:?} was started with other settings; give this prompt a new run name")]
     SettingsChanged { name: String },
+    #[error("could not read a page image to snap boxes on: {0}")]
+    Snap(String),
     #[error("a call's task panicked or was cancelled: {0}")]
     Join(#[from] tokio::task::JoinError),
 }
@@ -63,6 +66,9 @@ pub struct Settings {
     pub system: String,
     pub prompt: String,
     pub schema: serde_json::Value,
+    /// For a refine run: the run whose figures are cropped and asked about again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refine_from: Option<String>,
 }
 
 impl Settings {
@@ -88,11 +94,21 @@ pub struct Call {
     pub cost_usd: f64,
     /// The reply's JSON, or why there is none.
     pub output: Result<String, String>,
+    /// For a refine run: where the one image sent lies on its page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Crop>,
 }
 
+/// What a call is for: a paper, its first page, and in a refine run the figure.
+type CallKey = (PaperId, Option<PageNumber>, Option<String>);
+
 impl Call {
-    fn first_page(&self) -> Option<PageNumber> {
-        self.pages.first().map(|page| page.page)
+    fn key(&self) -> CallKey {
+        (
+            self.paper.clone(),
+            self.pages.first().map(|page| page.page),
+            self.crop.as_ref().map(|crop| crop.label.clone()),
+        )
     }
 }
 
@@ -125,11 +141,11 @@ impl RunDir {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(io(&path)(error)),
         };
-        let mut latest: BTreeMap<(PaperId, Option<PageNumber>), Call> = BTreeMap::new();
+        let mut latest: BTreeMap<CallKey, Call> = BTreeMap::new();
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
             let call: Call = serde_json::from_str(line)
                 .map_err(|source| BuildError::Json { path: path.clone(), source })?;
-            latest.insert((call.paper.clone(), call.first_page()), call);
+            latest.insert(call.key(), call);
         }
         Ok(latest.into_values().collect())
     }
@@ -180,20 +196,36 @@ fn load(pages: &[Rendered]) -> Result<Document, RunError> {
     Ok(Document::Pages(images.collect::<Result<_, RunError>>()?))
 }
 
-/// Sends one call and records what came back; a failed call is a record, not an error.
-async fn send(
-    clients: &Clients,
-    settings: &Settings,
-    model: ModelAlias,
+/// One call to send: the images, and for a refine run the crop they show.
+struct Job {
     paper: PaperId,
     pages: Vec<Rendered>,
-) -> Result<Call, RunError> {
+    crop: Option<Crop>,
+}
+
+impl Job {
+    fn key(&self) -> CallKey {
+        (
+            self.paper.clone(),
+            self.pages.first().map(|page| page.page),
+            self.crop.as_ref().map(|crop| crop.label.clone()),
+        )
+    }
+}
+
+/// Sends one call and records what came back; a failed call is a record, not an error.
+async fn send(clients: &Clients, settings: &Settings, model: ModelAlias, job: Job) -> Result<Call, RunError> {
+    let Job { paper, pages, crop } = job;
     let document = load(&pages)?;
+    let instructions = match (&crop, pages.first()) {
+        (Some(crop), Some(image)) => refine::instructions(&settings.prompt, &crop.label, image.page),
+        _ => settings.prompt.clone(),
+    };
     let request = Request {
         model,
         system: &settings.system,
         document: &document,
-        instructions: &settings.prompt,
+        instructions: &instructions,
         schema_name: "figures",
         schema: &settings.schema,
         effort: settings.effort,
@@ -210,6 +242,7 @@ async fn send(
         cache_write_tokens: 0,
         cost_usd: 0.0,
         output: Err(String::new()),
+        crop,
     };
     match reply {
         Err(error) => call.output = Err(error.to_string()),
@@ -241,11 +274,11 @@ pub async fn run(
         None => build::write_json(&run.dir.join("settings.json"), &settings)?,
     }
     let recorded = run.calls()?;
-    let done: BTreeSet<(PaperId, Option<PageNumber>)> = recorded
-        .iter()
-        .filter(|call| call.output.is_ok())
-        .map(|call| (call.paper.clone(), call.first_page()))
-        .collect();
+    let done: BTreeSet<CallKey> = recorded.iter().filter(|call| call.output.is_ok()).map(Call::key).collect();
+    let base = match &settings.refine_from {
+        Some(name) => Some(RunDir::of(corpus, name).calls()?),
+        None => None,
+    };
     let spent_before: f64 = recorded.iter().map(|call| call.cost_usd).sum();
     let model = ModelAlias::from_id(&settings.model).unwrap_or(ModelAlias::Sonnet);
     let (run, settings) = (Arc::new(run), Arc::new(settings));
@@ -257,12 +290,22 @@ pub async fn run(
     for id in scope.papers {
         let paper = corpus.paper(&id);
         let Some(truth): Option<Truth> = build::read_json(&paper.truth())? else { continue };
-        let rendered = pages::render(&paper, &truth.pages, settings.variant, settings.page_tokens).await?;
-        for chunk in chunks(rendered, settings.pages_per_call) {
-            if chunk.is_empty() || done.contains(&(id.clone(), chunk.first().map(|page| page.page))) {
+        let jobs = match &base {
+            None => {
+                let rendered =
+                    pages::render(&paper, &truth.pages, settings.variant, settings.page_tokens).await?;
+                chunks(rendered, settings.pages_per_call)
+                    .into_iter()
+                    .map(|pages| Job { paper: id.clone(), pages, crop: None })
+                    .collect()
+            }
+            Some(base) => crops(&paper, base, &truth, settings.page_tokens).await?,
+        };
+        for job in jobs {
+            if job.pages.is_empty() || done.contains(&job.key()) {
                 continue;
             }
-            let estimate = estimate(&chunk);
+            let estimate = estimate(&job.pages);
             {
                 let mut committed = committed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if *committed + estimate > scope.max_usd {
@@ -271,17 +314,16 @@ pub async fn run(
                 }
                 *committed += estimate;
             }
-            let (run, settings, clients, permits, committed, id) = (
+            let (run, settings, clients, permits, committed) = (
                 Arc::clone(&run),
                 Arc::clone(&settings),
                 Arc::clone(&clients),
                 Arc::clone(&permits),
                 Arc::clone(&committed),
-                id.clone(),
             );
             set.spawn(async move {
                 let _permit = permits.acquire_owned().await;
-                let call = send(&clients, &settings, model, id, chunk).await?;
+                let call = send(&clients, &settings, model, job).await?;
                 *committed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) +=
                     call.cost_usd - estimate;
                 run.append(&call)?;
@@ -293,8 +335,9 @@ pub async fn run(
     while let Some(done) = set.join_next().await {
         let call = done??;
         spent += call.cost_usd;
-        let pages = match (call.pages.first(), call.pages.last()) {
-            (Some(first), Some(last)) => format!("pages {}-{}", first.page, last.page),
+        let pages = match (call.pages.first(), call.pages.last(), &call.crop) {
+            (Some(first), _, Some(crop)) => format!("page {} {}", first.page, crop.label),
+            (Some(first), Some(last), None) => format!("pages {}-{}", first.page, last.page),
             _ => String::new(),
         };
         let outcome = match &call.output {
@@ -304,6 +347,47 @@ pub async fn run(
         println!("{} {pages}: {outcome}, ${:.4}, {:.0} s", call.paper, call.cost_usd, call.seconds);
     }
     Ok((spent, held_back))
+}
+
+/// The crops a refine run sends for one paper: one per figure the base run found.
+async fn crops(
+    paper: &crate::corpus::PaperDir,
+    base: &[Call],
+    truth: &Truth,
+    max_tokens: u32,
+) -> Result<Vec<Job>, RunError> {
+    let calls: Vec<&Call> = base.iter().filter(|call| call.paper == paper.id).collect();
+    let found = predictions(&calls, truth).predictions;
+    let dir = paper.pages("crops");
+    let mut jobs = Vec::new();
+    let mut seen = BTreeSet::new();
+    for prediction in &found {
+        // Two figures reported with one label on one page cannot be told apart later.
+        if !seen.insert((prediction.page, prediction.label.clone())) {
+            continue;
+        }
+        let Some(&size) = truth.pages.get(prediction.page.index() as usize) else { continue };
+        let (image, crop) = refine::render(paper, &dir, prediction, size, max_tokens).await?;
+        jobs.push(Job { paper: paper.id.clone(), pages: vec![image], crop: Some(crop) });
+    }
+    Ok(jobs)
+}
+
+/// The refined predictions of a refine run's calls for one paper, applied to the base
+/// run's predictions.
+#[must_use]
+pub fn refined(base: PaperPredictions, calls: &[&Call]) -> PaperPredictions {
+    let mut paper = base;
+    let replies: Vec<(PageNumber, Crop, Option<refine::RefineReply>)> = calls
+        .iter()
+        .filter_map(|call| {
+            let crop = call.crop.clone()?;
+            let reply = call.output.as_ref().ok().and_then(|output| serde_json::from_str(output).ok());
+            Some((call.pages.first()?.page, crop, reply))
+        })
+        .collect();
+    refine::apply(&mut paper.predictions, &replies);
+    paper
 }
 
 #[derive(Debug, Deserialize)]
@@ -320,10 +404,13 @@ struct FigureReply {
     label: String,
     #[serde(rename = "box")]
     bounds: BoxReply,
+    /// Asked for from the third figures prompt on.
+    #[serde(default)]
+    caption_box: Option<BoxReply>,
     caption: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BoxReply {
     x1: f32,
@@ -361,11 +448,16 @@ pub fn predictions(calls: &[&Call], truth: &Truth) -> PaperPredictions {
                 paper.unusable += 1;
                 continue;
             };
+            let caption_box = figure
+                .caption_box
+                .filter(|bounds| bounds.x2 > bounds.x1 && bounds.y2 > bounds.y1)
+                .map(|BoxReply { x1, y1, x2, y2 }| image.points(rect(x1, y1, x2, y2), size));
             paper.predictions.push(Prediction {
                 page: image.page,
                 kind: figure.kind,
                 label: figure.label,
                 body: image.points(rect(x1, y1, x2, y2), size),
+                caption_box,
                 caption: figure.caption,
             });
         }
@@ -379,6 +471,8 @@ pub struct Placed {
     pub ignored: Vec<(PageNumber, Rect)>,
     /// Pages whose truth is incomplete.
     pub skip: BTreeSet<PageNumber>,
+    /// Each page's word boxes.
+    pub words: BTreeMap<PageNumber, Vec<Rect>>,
 }
 
 /// Places a paper's truth in the frame of the images a run sent; `None` when the
@@ -412,6 +506,7 @@ pub fn placed(truth: &Truth, images: &[&Rendered]) -> Option<Placed> {
                 kind: object.kind,
                 label: object.label.clone(),
                 body: place(object.page, object.body)?,
+                caption_box: place(object.page, object.caption_box)?,
                 caption: object.caption.clone(),
             })
         })
@@ -421,7 +516,14 @@ pub fn placed(truth: &Truth, images: &[&Rendered]) -> Option<Placed> {
         .iter()
         .filter_map(|region| Some((region.page, place(region.page, region.bounds)?)))
         .collect();
-    Some(Placed { targets, ignored, skip })
+    let words = images
+        .iter()
+        .map(|image| {
+            let page = truth.words.get(image.page.index() as usize).map_or(&[][..], Vec::as_slice);
+            (image.page, page.iter().filter_map(|&word| place(image.page, word)).collect())
+        })
+        .collect();
+    Some(Placed { targets, ignored, skip, words })
 }
 
 #[cfg(test)]
@@ -450,6 +552,7 @@ mod tests {
             cache_write_tokens: 0,
             cost_usd: 0.01,
             output: output.map(str::to_owned).map_err(str::to_owned),
+            crop: None,
         }
     }
 
@@ -531,6 +634,7 @@ mod tests {
             system: "s".to_owned(),
             prompt: "p".to_owned(),
             schema: serde_json::json!({}),
+            refine_from: None,
         };
         assert_eq!(settings.version(), settings.clone().version());
         assert_eq!(settings.version().len(), 12);

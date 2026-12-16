@@ -6,12 +6,12 @@
 //! figures stand or fall together: intervals and comparisons resample papers, not
 //! figures.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lysilogy::model::{PageNumber, Rect};
 use serde::{Deserialize, Serialize};
 
-use crate::geometry::{coverage, iou};
+use crate::geometry::{coverage, grown, intersection, iou};
 use crate::marks::Kind;
 
 /// A match at this overlap found the figure.
@@ -22,14 +22,22 @@ pub const TIGHT: f32 = 0.8;
 /// A prediction lying this much inside an ignored region is left out of the count.
 const IGNORED_SHARE: f32 = 0.5;
 const RESAMPLES: u32 = 2000;
+/// How far, in points, a usable box may fall short of the ink or run into a word: about
+/// two pixels of a page sent at 1,568 tokens, the error of drawing an edge by hand.
+pub const FIT_SLACK: f32 = 1.5;
+/// The widest margin, in points, a usable box may leave on any side: one line of body
+/// text (10 pt type on 12 pt leading).
+pub const FIT_MARGIN: f32 = 12.0;
 
-/// A figure or table as a model reported it, with its box in page points.
+/// A figure or table as a model reported it, with its boxes in page points.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prediction {
     pub page: PageNumber,
     pub kind: Kind,
     pub label: String,
     pub body: Rect,
+    /// Prompts before the third did not ask for a caption box.
+    pub caption_box: Option<Rect>,
     pub caption: String,
 }
 
@@ -40,7 +48,111 @@ pub struct Target {
     pub kind: Kind,
     pub label: String,
     pub body: Rect,
+    pub caption_box: Rect,
     pub caption: String,
+}
+
+/// Whether a predicted box would make a usable crop of a truth box, and if not, the
+/// first rule it breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    /// Holds all the ink, cuts no word, and leaves at most `FIT_MARGIN` on each side.
+    Usable,
+    /// Leaves some of the object's ink outside.
+    Cut,
+    /// An edge runs through a word that is not part of the object.
+    Clips,
+    /// Takes in a whole word that is not part of the object, such as a line of the
+    /// caption or the body text.
+    Takes,
+    /// Holds only the object, but with a margin of blank page wider than `FIT_MARGIN`.
+    Loose,
+}
+
+/// Judges `predicted` as a crop of `truth` on a page whose word boxes are `words`.
+/// Words whose centre lies in `truth` belong to the object (axis labels, the caption's
+/// own words) and are left to the containment rule.
+#[must_use]
+pub fn fit(truth: Rect, predicted: Rect, words: &[Rect]) -> Fit {
+    let inside = |inner: Rect, outer: Rect| {
+        inner.x_min >= outer.x_min
+            && inner.y_min >= outer.y_min
+            && inner.x_max <= outer.x_max
+            && inner.y_max <= outer.y_max
+    };
+    if !inside(truth, grown(predicted, FIT_SLACK)) {
+        return Fit::Cut;
+    }
+    let own = grown(truth, FIT_SLACK);
+    let centre_in = |word: &Rect| {
+        let (x, y) = (f32::midpoint(word.x_min, word.x_max), f32::midpoint(word.y_min, word.y_max));
+        x >= own.x_min && x <= own.x_max && y >= own.y_min && y <= own.y_max
+    };
+    let clipped = |word: &Rect| {
+        let shared = intersection(*word, predicted);
+        shared.width() > FIT_SLACK
+            && shared.height() > FIT_SLACK
+            && !inside(*word, grown(predicted, FIT_SLACK))
+    };
+    let others: Vec<&Rect> = words.iter().filter(|word| !centre_in(word)).collect();
+    if others.iter().any(|word| clipped(word)) {
+        return Fit::Clips;
+    }
+    let held = |word: &&Rect| {
+        let shared = intersection(**word, predicted);
+        shared.width() > FIT_SLACK && shared.height() > FIT_SLACK
+    };
+    if others.iter().any(held) {
+        return Fit::Takes;
+    }
+    if shortfall(predicted, truth) > FIT_MARGIN { Fit::Loose } else { Fit::Usable }
+}
+
+/// The farthest `inner` reaches past any side of `outer`, in its units; negative when
+/// `inner` lies inside with room to spare.
+#[must_use]
+pub fn shortfall(inner: Rect, outer: Rect) -> f32 {
+    (outer.x_min - inner.x_min)
+        .max(outer.y_min - inner.y_min)
+        .max(inner.x_max - outer.x_max)
+        .max(inner.y_max - outer.y_max)
+}
+
+/// How the boxes of found objects fared as crops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Fits {
+    /// Found objects whose box was judged: every one for bodies, those with a predicted
+    /// caption box for captions.
+    pub judged: u32,
+    pub usable: u32,
+    pub cut: u32,
+    pub clips: u32,
+    #[serde(default)]
+    pub takes: u32,
+    pub loose: u32,
+}
+
+impl Fits {
+    fn count(&mut self, fit: Fit) {
+        self.judged += 1;
+        match fit {
+            Fit::Usable => self.usable += 1,
+            Fit::Cut => self.cut += 1,
+            Fit::Clips => self.clips += 1,
+            Fit::Takes => self.takes += 1,
+            Fit::Loose => self.loose += 1,
+        }
+    }
+
+    fn add(&mut self, other: &Self) {
+        self.judged += other.judged;
+        self.usable += other.usable;
+        self.cut += other.cut;
+        self.clips += other.clips;
+        self.takes += other.takes;
+        self.loose += other.loose;
+    }
 }
 
 /// One paper's counts.
@@ -56,6 +168,11 @@ pub struct Counts {
     pub kinds: u32,
     pub labels: u32,
     pub captions: f32,
+    /// Over loose matches: the body box and the caption box as crops.
+    #[serde(default)]
+    pub body_fit: Fits,
+    #[serde(default)]
+    pub caption_fit: Fits,
 }
 
 impl Counts {
@@ -68,6 +185,8 @@ impl Counts {
         self.kinds += other.kinds;
         self.labels += other.labels;
         self.captions += other.captions;
+        self.body_fit.add(&other.body_fit);
+        self.caption_fit.add(&other.caption_fit);
     }
 
     #[must_use]
@@ -143,19 +262,40 @@ fn same_label(a: &str, b: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Detail {
-    Matched { page: PageNumber, label: String, overlap: f32, predicted_label: String, caption: f32 },
-    Missed { page: PageNumber, label: String, best_overlap: f32 },
-    Spurious { page: PageNumber, label: String },
+    Matched {
+        page: PageNumber,
+        label: String,
+        overlap: f32,
+        predicted_label: String,
+        caption: f32,
+        body_fit: Fit,
+        caption_fit: Option<Fit>,
+        /// The farthest the body's ink reaches past the predicted box, and the widest
+        /// margin the box leaves, both in points; negative when there is none.
+        shortfall: f32,
+        margin: f32,
+    },
+    Missed {
+        page: PageNumber,
+        label: String,
+        best_overlap: f32,
+    },
+    Spurious {
+        page: PageNumber,
+        label: String,
+    },
 }
 
 /// Scores one paper. Pages in `skip` (where truth is incomplete) are left out on both
-/// sides, as are predictions that mostly lie inside an `ignored` region.
+/// sides, as are predictions that mostly lie inside an `ignored` region. `words` holds
+/// each page's word boxes, for judging boxes as crops.
 #[must_use]
 pub fn score(
     targets: &[Target],
     predictions: &[Prediction],
     ignored: &[(PageNumber, Rect)],
     skip: &BTreeSet<PageNumber>,
+    words: &BTreeMap<PageNumber, Vec<Rect>>,
 ) -> (Counts, Vec<Detail>) {
     let targets: Vec<&Target> = targets.iter().filter(|target| !skip.contains(&target.page)).collect();
     let predictions: Vec<&Prediction> = predictions
@@ -190,6 +330,14 @@ pub fn score(
         (matched_targets[t], matched_predictions[p]) = (true, true);
         let (target, prediction) = (targets[t], predictions[p]);
         let caption = similarity(&target.caption, &prediction.caption);
+        let page_words = words.get(&target.page).map_or(&[][..], Vec::as_slice);
+        let body_fit = fit(target.body, prediction.body, page_words);
+        let caption_fit =
+            prediction.caption_box.map(|predicted| fit(target.caption_box, predicted, page_words));
+        counts.body_fit.count(body_fit);
+        if let Some(caption_fit) = caption_fit {
+            counts.caption_fit.count(caption_fit);
+        }
         counts.loose += 1;
         counts.tight += u32::from(overlap >= TIGHT);
         counts.overlap += overlap;
@@ -202,6 +350,10 @@ pub fn score(
             overlap,
             predicted_label: prediction.label.clone(),
             caption,
+            body_fit,
+            caption_fit,
+            shortfall: shortfall(target.body, prediction.body),
+            margin: shortfall(prediction.body, target.body),
         });
     }
     for (t, target) in targets.iter().enumerate().filter(|&(t, _)| !matched_targets[t]) {
@@ -264,6 +416,7 @@ mod tests {
             kind: Kind::Figure,
             label: label.to_owned(),
             body,
+            caption_box: rect(body.x_min, body.y_max + 10.0, body.x_max, body.y_max + 30.0),
             caption: format!("{label}: a caption."),
         }
     }
@@ -274,6 +427,7 @@ mod tests {
             kind: Kind::Figure,
             label: label.to_owned(),
             body,
+            caption_box: None,
             caption: format!("{label}: a caption."),
         }
     }
@@ -282,8 +436,13 @@ mod tests {
 
     #[test]
     fn should_count_a_tight_match_when_the_boxes_agree() {
-        let (counts, details) =
-            score(&[target(1, "Figure 1", BOX)], &[prediction(1, "Fig. 1", BOX)], &[], &BTreeSet::new());
+        let (counts, details) = score(
+            &[target(1, "Figure 1", BOX)],
+            &[prediction(1, "Fig. 1", BOX)],
+            &[],
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+        );
         assert_eq!((counts.targets, counts.predictions, counts.loose, counts.tight), (1, 1, 1, 1));
         assert_eq!((counts.kinds, counts.labels), (1, 1));
         assert!((counts.f1(counts.tight) - 1.0).abs() < 1e-6);
@@ -293,8 +452,13 @@ mod tests {
     #[test]
     fn should_count_a_loose_match_only_when_the_box_is_rough() {
         let rough = rect(100.0, 100.0, 300.0, 260.0);
-        let (counts, _) =
-            score(&[target(1, "Figure 1", BOX)], &[prediction(1, "Figure 1", rough)], &[], &BTreeSet::new());
+        let (counts, _) = score(
+            &[target(1, "Figure 1", BOX)],
+            &[prediction(1, "Figure 1", rough)],
+            &[],
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+        );
         assert_eq!((counts.loose, counts.tight), (1, 0));
         assert!((counts.overlap - 0.625).abs() < 1e-4, "{}", counts.overlap);
     }
@@ -303,7 +467,7 @@ mod tests {
     fn should_miss_when_the_box_is_on_another_page_or_far_off() {
         let targets = [target(1, "Figure 1", BOX)];
         let elsewhere = prediction(2, "Figure 1", BOX);
-        let (counts, details) = score(&targets, &[elsewhere], &[], &BTreeSet::new());
+        let (counts, details) = score(&targets, &[elsewhere], &[], &BTreeSet::new(), &BTreeMap::new());
         assert_eq!((counts.loose, counts.targets, counts.predictions), (0, 1, 1));
         assert!((counts.f1(counts.loose)).abs() < 1e-6);
         assert!(
@@ -313,7 +477,7 @@ mod tests {
         );
         assert!(details.iter().any(|detail| matches!(detail, Detail::Spurious { .. })));
         let far = prediction(1, "Figure 1", rect(280.0, 180.0, 500.0, 400.0));
-        assert_eq!(score(&targets, &[far], &[], &BTreeSet::new()).0.loose, 0);
+        assert_eq!(score(&targets, &[far], &[], &BTreeSet::new(), &BTreeMap::new()).0.loose, 0);
     }
 
     #[test]
@@ -324,6 +488,7 @@ mod tests {
             &[prediction(1, "Figure 1", BOX), near],
             &[],
             &BTreeSet::new(),
+            &BTreeMap::new(),
         );
         assert_eq!((counts.loose, counts.predictions), (1, 2));
         assert!((counts.precision(counts.loose) - 0.5).abs() < 1e-6);
@@ -340,7 +505,7 @@ mod tests {
         ];
         let skip = BTreeSet::from([page(2)]);
         let ignored = [(page(3), rect(90.0, 90.0, 310.0, 210.0))];
-        let (counts, _) = score(&targets, &predictions, &ignored, &skip);
+        let (counts, _) = score(&targets, &predictions, &ignored, &skip, &BTreeMap::new());
         assert_eq!((counts.targets, counts.predictions, counts.loose), (1, 1, 1));
     }
 
@@ -349,16 +514,18 @@ mod tests {
         let mut wrong = prediction(1, "Table 2", BOX);
         wrong.kind = Kind::Table;
         wrong.caption = "Something else entirely".to_owned();
-        let (counts, _) = score(&[target(1, "Figure 1", BOX)], &[wrong], &[], &BTreeSet::new());
+        let (counts, _) =
+            score(&[target(1, "Figure 1", BOX)], &[wrong], &[], &BTreeSet::new(), &BTreeMap::new());
         assert_eq!((counts.loose, counts.kinds, counts.labels), (1, 0, 0));
         assert!(counts.captions < 0.5);
     }
 
     #[test]
     fn should_call_an_empty_paper_perfect_only_when_nothing_is_reported() {
-        let (none, _) = score(&[], &[], &[], &BTreeSet::new());
+        let (none, _) = score(&[], &[], &[], &BTreeSet::new(), &BTreeMap::new());
         assert!((none.f1(none.loose) - 1.0).abs() < 1e-6);
-        let (noise, _) = score(&[], &[prediction(1, "Figure 1", BOX)], &[], &BTreeSet::new());
+        let (noise, _) =
+            score(&[], &[prediction(1, "Figure 1", BOX)], &[], &BTreeSet::new(), &BTreeMap::new());
         assert!(noise.f1(noise.loose).abs() < 1e-6);
     }
 
@@ -393,5 +560,66 @@ mod tests {
         assert!(low < 0.75 && 0.75 < high && low > 0.5 && high < 0.95, "{low} {high}");
         assert_eq!(interval(&papers, mean), Some((low, high)));
         assert_eq!(interval(&papers[..1], mean), None);
+    }
+
+    /// A line of body text 6 points under `BOX`, and one far to the right.
+    const WORDS: [Rect; 2] = [
+        Rect { x_min: 100.0, y_min: 206.0, x_max: 160.0, y_max: 214.0 },
+        Rect { x_min: 400.0, y_min: 100.0, x_max: 440.0, y_max: 108.0 },
+    ];
+
+    #[test]
+    fn should_call_a_box_usable_when_it_matches_or_leaves_a_small_margin() {
+        assert_eq!(fit(BOX, BOX, &WORDS), Fit::Usable);
+        assert_eq!(fit(BOX, rect(96.0, 96.0, 304.0, 204.0), &WORDS), Fit::Usable);
+        assert_eq!(fit(BOX, rect(101.0, 101.0, 299.0, 199.0), &WORDS), Fit::Usable, "within the slack");
+    }
+
+    #[test]
+    fn should_call_a_box_cut_when_it_leaves_ink_outside() {
+        assert_eq!(fit(BOX, rect(100.0, 100.0, 300.0, 190.0), &WORDS), Fit::Cut);
+        assert_eq!(fit(BOX, rect(110.0, 90.0, 310.0, 210.0), &WORDS), Fit::Cut);
+    }
+
+    #[test]
+    fn should_call_a_box_clipping_when_an_edge_runs_through_a_word_of_the_page() {
+        assert_eq!(fit(BOX, rect(100.0, 100.0, 300.0, 210.0), &WORDS), Fit::Clips);
+        let whole_line = rect(100.0, 100.0, 300.0, 214.0);
+        assert_eq!(fit(BOX, whole_line, &WORDS), Fit::Takes, "takes in the line whole");
+        let touching = rect(100.0, 100.0, 300.0, 207.0);
+        assert_eq!(fit(BOX, touching, &WORDS), Fit::Usable, "grazes the line by less than the slack");
+    }
+
+    #[test]
+    fn should_leave_the_object_own_words_to_the_containment_rule() {
+        let axis_label = Rect { x_min: 90.0, y_min: 150.0, x_max: 120.0, y_max: 158.0 };
+        assert_eq!(fit(BOX, BOX, &[axis_label]), Fit::Usable);
+    }
+
+    #[test]
+    fn should_call_a_box_loose_when_it_leaves_more_than_a_line_of_blank_margin() {
+        assert_eq!(fit(BOX, rect(80.0, 100.0, 300.0, 200.0), &WORDS), Fit::Loose);
+        assert_eq!(fit(BOX, rect(0.0, 0.0, 612.0, 792.0), &[]), Fit::Loose);
+        assert_eq!(fit(BOX, rect(0.0, 0.0, 612.0, 792.0), &WORDS), Fit::Takes);
+    }
+
+    #[test]
+    fn should_judge_body_and_caption_boxes_of_matched_objects() {
+        let mut predicted = prediction(1, "Figure 1", BOX);
+        predicted.caption_box = Some(rect(100.0, 205.0, 300.0, 230.0));
+        let words = BTreeMap::from([(page(1), WORDS.to_vec())]);
+        let (counts, details) =
+            score(&[target(1, "Figure 1", BOX)], &[predicted], &[], &BTreeSet::new(), &words);
+        assert_eq!((counts.body_fit.judged, counts.body_fit.usable), (1, 1));
+        assert_eq!((counts.caption_fit.judged, counts.caption_fit.usable), (1, 1));
+        assert!(matches!(details[0], Detail::Matched { caption_fit: Some(Fit::Usable), .. }));
+        let (bodies_only, _) = score(
+            &[target(1, "Figure 1", BOX)],
+            &[prediction(1, "Figure 1", BOX)],
+            &[],
+            &BTreeSet::new(),
+            &words,
+        );
+        assert_eq!((bodies_only.body_fit.judged, bodies_only.caption_fit.judged), (1, 0));
     }
 }

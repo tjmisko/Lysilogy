@@ -39,6 +39,12 @@ pub fn coverage(inner: Rect, outer: Rect) -> f32 {
     if whole <= 0.0 { 0.0 } else { area(intersection(inner, outer)) / whole }
 }
 
+/// `r` with `by` added to each side.
+#[must_use]
+pub fn grown(r: Rect, by: f32) -> Rect {
+    rect(r.x_min - by, r.y_min - by, r.x_max + by, r.y_max + by)
+}
+
 #[must_use]
 pub fn scaled(r: Rect, factor: f32) -> Rect {
     rect(r.x_min * factor, r.y_min * factor, r.x_max * factor, r.y_max * factor)

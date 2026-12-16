@@ -105,6 +105,10 @@ pub struct Truth {
     pub objects: Vec<Object>,
     pub ignored: Vec<Ignored>,
     pub issues: Vec<Issue>,
+    /// Each page's word boxes from the text layer, to tell when a predicted box cuts
+    /// through text. Truth written before this field has none.
+    #[serde(default)]
+    pub words: Vec<Vec<Rect>>,
 }
 
 impl Truth {
@@ -274,11 +278,18 @@ pub fn object(float: &FloatMarks, page: &Page) -> Result<Object, Issue> {
     Ok(Object { kind: float.kind, number, label, page: float.page, body, caption_box, caption })
 }
 
+/// A word box to a tenth of a point, which keeps `truth.json` small.
+fn rounded(r: Rect) -> Rect {
+    let tenth = |value: f32| (value * 10.0).round() / 10.0;
+    rect(tenth(r.x_min), tenth(r.y_min), tenth(r.x_max), tenth(r.y_max))
+}
+
 /// Builds a paper's truth from its compiled PDF and the compile's position records.
 pub async fn build(pdf: &Path, marks: &Marks) -> Result<Truth, TruthError> {
     let (_, texts) = extract::extract(pdf).await?;
     let mut truth = Truth {
         pages: texts.iter().map(|page| PageSize { width: page.width, height: page.height }).collect(),
+        words: texts.iter().map(|page| page.boxes.iter().copied().map(rounded).collect()).collect(),
         ..Truth::default()
     };
     truth.issues.extend(marks.stray_captions.iter().map(|&page| Issue::StrayCaption { page }));

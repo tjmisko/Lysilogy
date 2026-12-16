@@ -12,6 +12,7 @@ mod marks;
 mod overlay;
 mod pages;
 mod raster;
+mod refine;
 mod report;
 mod run;
 mod score;
@@ -106,10 +107,17 @@ enum Command {
         /// How many of the lowest-scoring papers to list with their misses.
         #[arg(long, default_value_t = 5)]
         worst: usize,
+        /// Grow every predicted box by this many points on each side before scoring.
+        #[arg(long, default_value_t = 0.0)]
+        pad: f32,
+        /// Before padding, grow each edge of every predicted box that runs through ink
+        /// to the white past it, by at most this many points.
+        #[arg(long)]
+        snap: Option<f32>,
     },
     /// Draw a paper's truth on its pages, with a run's predictions when one is named,
     /// and print the image paths. Truth bodies are red, captions blue, regions truth
-    /// says nothing about grey, predictions green.
+    /// says nothing about grey; predicted bodies green, predicted captions orange.
     Show {
         paper: PaperId,
         #[arg(long)]
@@ -140,6 +148,10 @@ struct RequestArgs {
     /// Pages sent in one call; 0 sends the whole paper at once.
     #[arg(long, default_value_t = 0)]
     pages_per_call: u32,
+    /// Instead of pages, send a crop around each figure this run found and ask for its
+    /// boxes again; --page-tokens then sizes each crop.
+    #[arg(long)]
+    refine_from: Option<String>,
 }
 
 /// Which papers of the corpus a command covers.
@@ -289,6 +301,7 @@ async fn run_prompt(
         system: read(&request.system)?,
         prompt: read(&request.prompt)?,
         schema: serde_json::from_str(&read(&request.schema)?)?,
+        refine_from: request.refine_from.clone(),
     };
     // The key comes from the file Lysilogy's own config names; it is never printed.
     let config = Config::load(&config::default_path()?, config::Overrides::default())?;
@@ -315,13 +328,14 @@ fn score_run(
     papers: &[PaperId],
     against: Option<&str>,
     worst: usize,
+    adjust: report::Adjust,
 ) -> Result<(), Failure> {
     let run = RunDir::of(corpus, name);
-    let report = report::assemble(corpus, &run, papers)?;
+    let report = report::assemble(corpus, &run, papers, adjust)?;
     print!("{}", report.text(worst));
     build::write_json(&run.dir.join("score.json"), &report)?;
     if let Some(other) = against {
-        let other = report::assemble(corpus, &RunDir::of(corpus, other), papers)?;
+        let other = report::assemble(corpus, &RunDir::of(corpus, other), papers, adjust)?;
         print!("\n{}", report.against(&other));
     }
     Ok(())
@@ -334,10 +348,23 @@ async fn show(corpus: &Corpus, id: &PaperId, run: Option<&str>, variant: Variant
     let (images, predicted) = match run {
         None => (pages::render(&paper, &truth.pages, variant, 1568).await?, Vec::new()),
         Some(name) => {
-            let calls = RunDir::of(corpus, name).calls()?;
-            let calls: Vec<&run::Call> = calls.iter().filter(|call| call.paper == *id).collect();
-            let images = calls.iter().flat_map(|call| call.pages.clone()).collect();
-            (images, run::predictions(&calls, &truth).predictions)
+            let run = RunDir::of(corpus, name);
+            let own = run.calls()?;
+            let own: Vec<&run::Call> = own.iter().filter(|call| call.paper == *id).collect();
+            // A refine run draws on its base run's pages.
+            let base = match run.settings()?.and_then(|settings| settings.refine_from) {
+                Some(base) => Some(RunDir::of(corpus, &base).calls()?),
+                None => None,
+            };
+            let pages: Vec<&run::Call> = match &base {
+                Some(base) => base.iter().filter(|call| call.paper == *id).collect(),
+                None => own.clone(),
+            };
+            let mut predicted = run::predictions(&pages, &truth);
+            if base.is_some() {
+                predicted = run::refined(predicted, &own);
+            }
+            (pages.iter().flat_map(|call| call.pages.clone()).collect(), predicted.predictions)
         }
     };
     let placed = run::placed(&truth, &images.iter().collect::<Vec<_>>())
@@ -357,6 +384,9 @@ async fn show(corpus: &Corpus, id: &PaperId, run: Option<&str>, variant: Variant
         }
         for prediction in predicted.iter().filter(|prediction| prediction.page == image.page) {
             outlines.push(Outline { bounds: pixels(prediction.body), colour: "green" });
+            if let Some(caption) = prediction.caption_box {
+                outlines.push(Outline { bounds: pixels(caption), colour: "orange" });
+            }
         }
         if outlines.is_empty() {
             continue;
@@ -386,8 +416,9 @@ async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Run { name, request, papers, max_usd, parallel } => {
             run_prompt(&corpus, name, request, chosen(&cli, papers)?, *max_usd, *parallel).await
         }
-        Command::Score { name, papers, against, worst } => {
-            score_run(&corpus, name, &chosen(&cli, papers)?, against.as_deref(), *worst)
+        Command::Score { name, papers, against, worst, pad, snap } => {
+            let adjust = report::Adjust { pad: *pad, snap: *snap };
+            score_run(&corpus, name, &chosen(&cli, papers)?, against.as_deref(), *worst, adjust)
         }
         Command::Show { paper, run, variant } => show(&corpus, paper, run.as_deref(), *variant).await,
     }

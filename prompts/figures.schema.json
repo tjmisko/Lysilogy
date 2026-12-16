@@ -8,24 +8,28 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["page", "kind", "label", "box", "caption"],
+        "required": ["page", "kind", "label", "box", "caption_box", "caption"],
         "properties": {
           "page": {"type": "integer"},
           "kind": {"type": "string", "enum": ["figure", "table"]},
           "label": {"type": "string"},
-          "box": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["x1", "y1", "x2", "y2"],
-            "properties": {
-              "x1": {"type": "integer"},
-              "y1": {"type": "integer"},
-              "x2": {"type": "integer"},
-              "y2": {"type": "integer"}
-            }
-          },
+          "box": {"$ref": "#/$defs/box"},
+          "caption_box": {"$ref": "#/$defs/box"},
           "caption": {"type": "string"}
         }
+      }
+    }
+  },
+  "$defs": {
+    "box": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x1", "y1", "x2", "y2"],
+      "properties": {
+        "x1": {"type": "integer"},
+        "y1": {"type": "integer"},
+        "x2": {"type": "integer"},
+        "y2": {"type": "integer"}
       }
     }
   }

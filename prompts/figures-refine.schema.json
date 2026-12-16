@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["box", "caption_box"],
+  "properties": {
+    "box": {"$ref": "#/$defs/box"},
+    "caption_box": {"$ref": "#/$defs/box"}
+  },
+  "$defs": {
+    "box": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x1", "y1", "x2", "y2"],
+      "properties": {
+        "x1": {"type": "integer"},
+        "y1": {"type": "integer"},
+        "x2": {"type": "integer"},
+        "y2": {"type": "integer"}
+      }
+    }
+  }
+}

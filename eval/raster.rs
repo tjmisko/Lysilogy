@@ -112,6 +112,52 @@ impl Gray {
     }
 }
 
+impl Gray {
+    /// `r` (in pixels) with each edge moved out a pixel at a time while the line of
+    /// pixels just past it holds ink, by at most `reach` pixels an edge: a box that
+    /// nicks a figure's ink grows to the white space around it.
+    #[must_use]
+    pub fn snap_out(&self, r: Rect, reach: f32) -> Rect {
+        let mut at = r;
+        loop {
+            let before = at;
+            if at.y_min > r.y_min - reach
+                && self.ink(rect(at.x_min, at.y_min - 1.0, at.x_max, at.y_min)).is_some()
+            {
+                at.y_min -= 1.0;
+            }
+            if at.y_max < r.y_max + reach
+                && self.ink(rect(at.x_min, at.y_max, at.x_max, at.y_max + 1.0)).is_some()
+            {
+                at.y_max += 1.0;
+            }
+            if at.x_min > r.x_min - reach
+                && self.ink(rect(at.x_min - 1.0, at.y_min, at.x_min, at.y_max)).is_some()
+            {
+                at.x_min -= 1.0;
+            }
+            if at.x_max < r.x_max + reach
+                && self.ink(rect(at.x_max, at.y_min, at.x_max + 1.0, at.y_max)).is_some()
+            {
+                at.x_max += 1.0;
+            }
+            if at == before {
+                return at;
+            }
+        }
+    }
+}
+
+/// Reads an image file in grey, through `ImageMagick`.
+pub fn read(path: &Path) -> Result<Gray, RasterError> {
+    let output = std::process::Command::new("magick")
+        .arg(path)
+        .args(["-colorspace", "Gray", "-depth", "8", "pgm:-"])
+        .output()
+        .map_err(|source| ToolError::Spawn { program: "magick", source })?;
+    Gray::from_pgm(&output.stdout)
+}
+
 /// Renders one page of `pdf` in grey at `dpi`.
 pub async fn render(pdf: &Path, page: PageNumber, dpi: u32) -> Result<Gray, RasterError> {
     let page = page.get().to_string();
@@ -149,6 +195,24 @@ mod tests {
         assert_eq!(page.ink(rect(50.0, 50.0, 100.0, 100.0)), Some(rect(60.0, 60.0, 90.0, 70.0)));
         assert_eq!(page.ink(rect(15.0, 0.0, 70.0, 65.0)), Some(rect(15.0, 10.0, 70.0, 65.0)));
         assert_eq!(page.ink(rect(30.0, 30.0, 50.0, 50.0)), None);
+    }
+
+    #[test]
+    fn should_grow_a_box_to_the_white_around_the_ink_it_nicks_when_snapping() {
+        let mut page = Gray::blank(100, 100);
+        page.fill(rect(20.0, 20.0, 60.0, 50.0), 0);
+        page.fill(rect(20.0, 56.0, 60.0, 60.0), 0);
+        assert_eq!(page.snap_out(rect(22.0, 23.0, 58.0, 50.0), 10.0), rect(20.0, 20.0, 60.0, 50.0));
+        assert_eq!(
+            page.snap_out(rect(20.0, 20.0, 60.0, 50.0), 10.0),
+            rect(20.0, 20.0, 60.0, 50.0),
+            "already in white"
+        );
+        assert_eq!(
+            page.snap_out(rect(30.0, 30.0, 40.0, 40.0), 4.0),
+            rect(26.0, 26.0, 44.0, 44.0),
+            "stops at its reach"
+        );
     }
 
     #[test]
